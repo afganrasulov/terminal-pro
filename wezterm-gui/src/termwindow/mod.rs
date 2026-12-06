@@ -78,6 +78,11 @@ pub mod modal;
 mod mouseevent;
 pub mod palette;
 pub mod paneselect;
+pub mod settings;
+pub mod sideanim;
+pub mod sideedit;
+pub mod sidemenu;
+pub mod sidesearch;
 mod prevcursor;
 pub mod render;
 pub mod resize;
@@ -152,6 +157,18 @@ pub enum TermWindowNotif {
     },
 }
 
+/// A side tab row held down with the left button.
+#[derive(Debug, Clone, Copy)]
+pub struct SideTabDrag {
+    pub tab_idx: usize,
+    pub start_y: f32,
+    pub y: f32,
+    /// Distance from the row's top to the pointer when it was pressed.
+    pub grab: f32,
+    /// Set once the pointer has moved far enough to count as a drag.
+    pub moving: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UIItemType {
     TabBar(TabBarItem),
@@ -160,6 +177,29 @@ pub enum UIItemType {
     ScrollThumb,
     BelowScrollThumb,
     Split(PositionedSplit),
+    /// A row in the side tab list.
+    SideTab(usize),
+    /// The search box above the side tab list.
+    SideTabSearch,
+    /// Empty space in the side tab list (scrolls the list).
+    SideTabBar,
+    /// The folder button on a row of the side tab list.
+    SideTabFolder(usize),
+    /// An item of the side tab right-click menu (its index in the menu).
+    SideTabMenuItem(usize),
+    /// The gear at the top right.
+    SettingsButton,
+    /// A topic on the left of the settings panel.
+    SettingsSection(usize),
+    /// A row on the right of the settings panel.
+    SettingsItem(usize),
+    /// The dimmed window behind the settings panel.
+    SettingsBackdrop,
+    /// A field of the row being edited: 0 = title, 1 = description.
+    SideTabEditField(usize),
+    /// Top right: terminal text larger / smaller.
+    FontBigger,
+    FontSmaller,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -395,6 +435,20 @@ pub struct TermWindow {
     show_scroll_bar: bool,
     tab_bar: TabBarState,
     fancy_tab_bar: Option<box_model::ComputedElement>,
+    side_tabs: Vec<crate::tabbar::SideTabEntry>,
+    side_tab_bar: Option<box_model::ComputedElement>,
+    side_tab_scroll: usize,
+    /// When each tab was last in front (unix seconds), for the side list.
+    side_tab_last_used: HashMap<TabId, u64>,
+    /// The side list row under the mouse and since when (for the hover card).
+    side_tab_hover: Option<(usize, Instant)>,
+    /// The last click on a side tab row, to recognise a double click.
+    side_tab_last_click: Option<(usize, Instant)>,
+    /// A side tab row being dragged to a new place.
+    side_tab_drag: Option<SideTabDrag>,
+    side_anim: sideanim::SideTabAnim,
+    /// A frame for the side list animation is already scheduled.
+    side_anim_pending: Rc<std::cell::Cell<bool>>,
     pub right_status: String,
     pub left_status: String,
     last_ui_item: Option<UIItem>,
@@ -527,6 +581,9 @@ impl TermWindow {
     }
 
     fn focus_changed(&mut self, focused: bool, window: &Window) {
+        if !focused && self.side_tab_hover.take().is_some() {
+            self.side_tab_bar.take();
+        }
         log::trace!("Setting focus to {:?}", focused);
         self.focused = if focused { Some(Instant::now()) } else { None };
         self.quad_generation += 1;
@@ -644,7 +701,7 @@ impl TermWindow {
             pixel_max: terminal_size.pixel_width as f32,
             pixel_cell: render_metrics.cell_size.width as f32,
         };
-        let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
+        let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize + crate::termwindow::render::side_tab_bar::side_tab_bar_pixels(&config, h_context) as usize;
         let padding_right = resize::effective_right_padding(&config, h_context) as usize;
         let v_context = DimensionContext {
             dpi: dpi as f32,
@@ -792,6 +849,15 @@ impl TermWindow {
             is_click_to_focus_window: false,
             key_table_state: KeyTableState::default(),
             modal: RefCell::new(None),
+            side_tabs: vec![],
+            side_tab_bar: None,
+            side_tab_scroll: 0,
+            side_tab_last_used: HashMap::new(),
+            side_tab_hover: None,
+            side_tab_last_click: None,
+            side_tab_drag: None,
+            side_anim: sideanim::SideTabAnim::default(),
+            side_anim_pending: Rc::new(std::cell::Cell::new(false)),
             opengl_info: None,
         };
 
@@ -2003,6 +2069,28 @@ impl TermWindow {
             &self.left_status,
             &self.right_status,
         );
+        if self.side_tab_bar_enabled() {
+            let mut side_tabs = crate::tabbar::side_tab_entries(
+                &tabs,
+                &panes,
+                &self.config,
+                self.config.tab_max_width.max(1),
+            );
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if let Some(active) = tabs.iter().find(|t| t.is_active) {
+                self.side_tab_last_used.insert(active.tab_id, now);
+            }
+            if self.config.side_tab_bar_recent_first {
+                crate::tabbar::side_tab_sort_recent(&mut side_tabs, &self.side_tab_last_used);
+            }
+            if side_tabs != self.side_tabs {
+                self.side_tabs = side_tabs;
+                self.invalidate_side_tab_bar();
+            }
+        }
         if new_tab_bar != self.tab_bar {
             self.tab_bar = new_tab_bar;
             self.invalidate_fancy_tab_bar();
@@ -3159,6 +3247,13 @@ impl TermWindow {
             ActivateCommandPalette => {
                 let modal = crate::termwindow::palette::CommandPalette::new(self);
                 self.set_modal(Rc::new(modal));
+            }
+            ActivateSideTabSearch => self.activate_side_tab_search(),
+            ActivateSettings => self.open_settings(),
+            ActivateSideTabEdit => {
+                if let Some(idx) = self.side_tabs.iter().find(|t| t.active).map(|t| t.tab_idx) {
+                    self.start_side_tab_edit(idx);
+                }
             }
             PromptInputLine(args) => self.show_prompt_input_line(args),
             InputSelector(args) => self.show_input_selector(args),

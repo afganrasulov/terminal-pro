@@ -167,6 +167,31 @@ impl ConnectionOps for Connection {
         }
     }
 
+    fn is_application_active(&self) -> bool {
+        unsafe {
+            let active: cocoa::base::BOOL = msg_send![self.ns_app, isActive];
+            active == cocoa::base::YES
+        }
+    }
+
+    fn prefers_reduced_motion(&self) -> bool {
+        unsafe {
+            let workspace: cocoa::base::id = msg_send![class!(NSWorkspace), sharedWorkspace];
+            if workspace.is_null() {
+                return false;
+            }
+            let reduce: cocoa::base::BOOL =
+                msg_send![workspace, accessibilityDisplayShouldReduceMotion];
+            reduce == cocoa::base::YES
+        }
+    }
+
+    fn activate_application(&self) {
+        unsafe {
+            let () = msg_send![self.ns_app, activateIgnoringOtherApps: cocoa::base::YES];
+        }
+    }
+
     fn beep(&self) {
         unsafe {
             NSBeep();

@@ -444,7 +444,7 @@ impl CommandDef {
                         menu.assign_as_app_menu();
 
                         let about_item = MenuItem::new_with(
-                            &format!("WezTerm {}", config::wezterm_version()),
+                            &format!("Terminal Pro {}", config::wezterm_version()),
                             Some(wezterm_perform_key_assignment_sel),
                             "",
                         );
@@ -1272,8 +1272,8 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
             icon: Some("md_reload"),
         },
         QuitApplication => CommandDef {
-            brief: "Quit WezTerm".into(),
-            doc: "Quits WezTerm".into(),
+            brief: "Quit Terminal Pro".into(),
+            doc: "Quits Terminal Pro".into(),
             keys: vec![(Modifiers::SUPER, "q".into())],
             args: &[],
             menubar: &["WezTerm"],
@@ -2001,6 +2001,30 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
             keys: vec![],
             args: &[ArgType::ActivePane],
             menubar: &["Shell"],
+            icon: None,
+        },
+        ActivateSettings => CommandDef {
+            brief: "Ayarlar".into(),
+            doc: "Opens the settings panel".into(),
+            keys: vec![],
+            args: &[ArgType::ActivePane],
+            menubar: &[],
+            icon: None,
+        },
+        ActivateSideTabEdit => CommandDef {
+            brief: "Edit the tab title and description".into(),
+            doc: "Edits the active tab in place in the side tab list".into(),
+            keys: vec![],
+            args: &[ArgType::ActivePane],
+            menubar: &[],
+            icon: None,
+        },
+        ActivateSideTabSearch => CommandDef {
+            brief: "Search tabs in the side tab list".into(),
+            doc: "Focuses the search box above the side tab list".into(),
+            keys: vec![],
+            args: &[ArgType::ActivePane],
+            menubar: &[],
             icon: None,
         },
         ActivateCommandPalette => CommandDef {

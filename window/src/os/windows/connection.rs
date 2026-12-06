@@ -53,6 +53,34 @@ pub(crate) fn get_appearance() -> Appearance {
 }
 
 impl ConnectionOps for Connection {
+    fn is_application_active(&self) -> bool {
+        use winapi::um::processthreadsapi::GetCurrentProcessId;
+        use winapi::um::winuser::{GetForegroundWindow, GetWindowThreadProcessId};
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return false;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            pid == GetCurrentProcessId()
+        }
+    }
+
+    fn prefers_reduced_motion(&self) -> bool {
+        use winapi::um::winuser::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
+        let mut enabled: winapi::shared::minwindef::BOOL = 1;
+        unsafe {
+            let ok = SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                &mut enabled as *mut _ as *mut _,
+                0,
+            );
+            ok != 0 && enabled == 0
+        }
+    }
+
     fn terminate_message_loop(&self) {
         unsafe {
             PostQuitMessage(0);

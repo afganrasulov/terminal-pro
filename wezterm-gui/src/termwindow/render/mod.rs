@@ -38,6 +38,8 @@ pub mod borders;
 pub mod corners;
 pub mod draw;
 pub mod fancy_tab_bar;
+pub mod settings_panel;
+pub mod side_tab_bar;
 pub mod paint;
 pub mod pane;
 pub mod screen_line;
@@ -354,7 +356,8 @@ impl crate::TermWindow {
             .config
             .window_padding
             .left
-            .evaluate_as_pixels(h_context);
+            .evaluate_as_pixels(h_context)
+            + crate::termwindow::render::side_tab_bar::side_tab_bar_pixels(&self.config, h_context);
         let padding_right = self.config.window_padding.right;
         let padding_top = self.config.window_padding.top.evaluate_as_pixels(v_context);
         let padding_bottom = self

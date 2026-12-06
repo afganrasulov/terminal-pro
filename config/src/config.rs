@@ -488,6 +488,35 @@ pub struct Config {
     #[dynamic(default)]
     pub tab_bar_at_bottom: bool,
 
+    /// Width of a vertical tab list on the left side of the window.
+    /// Zero (the default) turns it off. Accepts pixels, points or cells,
+    /// for example `"260pt"`.
+    #[dynamic(try_from = "crate::units::PixelUnit", default)]
+    pub side_tab_bar_width: Dimension,
+
+    /// Placeholder text shown in the search box above the side tab list.
+    #[dynamic(default = "default_side_tab_bar_search_placeholder")]
+    pub side_tab_bar_search_placeholder: String,
+
+    /// Order the side tab list by last use (most recent on top).
+    #[dynamic(default)]
+    pub side_tab_bar_recent_first: bool,
+
+    /// Rows of the side tab list glide to new places; the hover card and the
+    /// menu fade in. Follows the system's reduce-motion setting.
+    #[dynamic(default = "default_true")]
+    pub side_tab_bar_animations: bool,
+
+    /// Shown in the settings panel: whether idle Claude sessions are parked
+    /// automatically (the parking itself lives in the Lua configuration).
+    #[dynamic(default = "default_true")]
+    pub claude_auto_park: bool,
+
+    /// A system-wide shortcut that shows or hides the app from anywhere,
+    /// e.g. "alt+space" (macOS and Windows). Empty = none.
+    #[dynamic(default)]
+    pub global_hotkey: Option<String>,
+
     #[dynamic(default = "default_true")]
     pub mouse_wheel_scrolls_tabs: bool,
 
@@ -2211,4 +2240,8 @@ fn default_macos_forward_mods() -> Modifiers {
 
 fn default_colr_rasterizer() -> FontRasterizerSelection {
     FontRasterizerSelection::Harfbuzz
+}
+
+fn default_side_tab_bar_search_placeholder() -> String {
+    "Search tabs".to_string()
 }

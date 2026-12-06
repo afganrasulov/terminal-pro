@@ -55,6 +55,7 @@ winapi = { workspace=true, features = [
     "handleapi",
     "imm",
     "libloaderapi",
+    "processthreadsapi",
     "shellscalingapi",
     "synchapi",
     "sysinfoapi",

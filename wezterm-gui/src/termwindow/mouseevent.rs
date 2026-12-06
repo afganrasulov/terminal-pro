@@ -23,6 +23,9 @@ use wezterm_dynamic::ToDynamic;
 use wezterm_term::input::{MouseButton, MouseEventKind as TMEK};
 use wezterm_term::{ClickPosition, LastMouseClick, StableRowIndex};
 
+/// Two clicks on the same side tab row within this time count as a double click.
+const SIDE_TAB_DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(450);
+
 impl super::TermWindow {
     fn resolve_ui_item(&self, event: &MouseEvent) -> Option<UIItem> {
         let x = event.coords.x;
@@ -43,7 +46,21 @@ impl super::TermWindow {
             | UIItemType::AboveScrollThumb
             | UIItemType::BelowScrollThumb
             | UIItemType::ScrollThumb
-            | UIItemType::Split(_) => {}
+            | UIItemType::Split(_)
+            | UIItemType::SideTabSearch
+            | UIItemType::SideTabBar => {}
+            UIItemType::SideTabMenuItem(_) => {}
+            UIItemType::SettingsButton
+            | UIItemType::SettingsSection(_)
+            | UIItemType::SettingsItem(_)
+            | UIItemType::SettingsBackdrop
+            | UIItemType::FontBigger
+            | UIItemType::FontSmaller
+            | UIItemType::SideTabEditField(_) => {}
+            UIItemType::SideTab(_) | UIItemType::SideTabFolder(_) => {
+                self.side_tab_hover = None;
+                self.invalidate_side_tab_bar();
+            }
         }
     }
 
@@ -54,7 +71,22 @@ impl super::TermWindow {
             | UIItemType::AboveScrollThumb
             | UIItemType::BelowScrollThumb
             | UIItemType::ScrollThumb
-            | UIItemType::Split(_) => {}
+            | UIItemType::Split(_)
+            | UIItemType::SideTabSearch
+            | UIItemType::SideTabBar => {}
+            UIItemType::SideTabMenuItem(_) => {}
+            UIItemType::SettingsButton
+            | UIItemType::SettingsSection(_)
+            | UIItemType::SettingsItem(_)
+            | UIItemType::SettingsBackdrop
+            | UIItemType::FontBigger
+            | UIItemType::FontSmaller
+            | UIItemType::SideTabEditField(_) => {}
+            UIItemType::SideTab(idx) | UIItemType::SideTabFolder(idx) => {
+                if self.side_tab_menu().is_none() {
+                    self.side_tab_hover_start(idx);
+                }
+            }
         }
     }
 
@@ -120,6 +152,10 @@ impl super::TermWindow {
         self.last_mouse_coords = (x, y);
 
         let mut capture_mouse = false;
+
+        if self.side_tab_drag_event(&event, context) {
+            return;
+        }
 
         match event.kind {
             WMEK::Release(ref press) => {
@@ -216,6 +252,51 @@ impl super::TermWindow {
             None
         };
 
+        // A click outside the menu closes it.
+        if matches!(event.kind, WMEK::Press(_))
+            && self.side_tab_menu().is_some()
+            && !matches!(
+                ui_item.as_ref().map(|i| &i.item_type),
+                Some(UIItemType::SideTabMenuItem(_))
+            )
+        {
+            self.cancel_modal();
+            self.invalidate_side_tab_bar();
+        }
+
+        // A click outside the row being edited saves the edit.
+        if matches!(event.kind, WMEK::Press(_)) {
+            if let Some(edit) = self.side_tab_edit() {
+                let edited = edit
+                    .downcast_ref::<crate::termwindow::sideedit::SideTabEdit>()
+                    .map(|e| e.tab_idx);
+                let on_row = matches!(
+                    (ui_item.as_ref().map(|i| &i.item_type), edited),
+                    (Some(UIItemType::SideTab(i)), Some(e)) if *i == e
+                ) || matches!(
+                    ui_item.as_ref().map(|i| &i.item_type),
+                    Some(UIItemType::SideTabEditField(_))
+                );
+                if !on_row {
+                    if let Some(e) = edit.downcast_ref::<crate::termwindow::sideedit::SideTabEdit>() {
+                        e.commit(self);
+                    }
+                }
+            }
+        }
+
+        // A click anywhere but the search box ends a side tab search.
+        if matches!(event.kind, WMEK::Press(_))
+            && self.side_tab_search().is_some()
+            && !matches!(
+                ui_item.as_ref().map(|i| &i.item_type),
+                Some(UIItemType::SideTabSearch)
+            )
+        {
+            self.cancel_modal();
+            self.invalidate_side_tab_bar();
+        }
+
         if let Some(item) = ui_item.clone() {
             if capture_mouse {
                 self.current_mouse_capture = Some(MouseCapture::UI);
@@ -245,6 +326,9 @@ impl super::TermWindow {
     }
 
     pub fn mouse_leave_impl(&mut self, context: &dyn WindowOps) {
+        if self.side_tab_hover.take().is_some() {
+            self.invalidate_side_tab_bar();
+        }
         self.current_mouse_event = None;
         self.update_title();
         context.set_cursor(Some(CursorIcon::Default));
@@ -382,7 +466,148 @@ impl super::TermWindow {
             UIItemType::CloseTab(idx) => {
                 self.mouse_event_close_tab(idx, event, context);
             }
+            UIItemType::SideTab(idx) => self.mouse_event_side_tab(Some(idx), event, context),
+            UIItemType::SideTabSearch => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    if self.side_tab_search().is_none() {
+                        self.activate_side_tab_search();
+                    }
+                }
+                context.set_cursor(Some(CursorIcon::Text));
+            }
+            UIItemType::SideTabBar => self.mouse_event_side_tab(None, event, context),
+            UIItemType::SettingsButton => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    self.open_settings();
+                }
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
+            UIItemType::SideTabEditField(which) => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    if let Some(edit) = self.side_tab_edit() {
+                        if let Some(e) = edit.downcast_ref::<crate::termwindow::sideedit::SideTabEdit>() {
+                            e.focus(if which == 0 {
+                                crate::termwindow::sideedit::EditField::Title
+                            } else {
+                                crate::termwindow::sideedit::EditField::Description
+                            });
+                        }
+                    }
+                    self.invalidate_side_tab_bar();
+                }
+                context.set_cursor(Some(CursorIcon::Text));
+            }
+            UIItemType::FontBigger | UIItemType::FontSmaller => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    self.change_font_size(item.item_type == UIItemType::FontBigger);
+                }
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
+            UIItemType::SettingsBackdrop => {
+                if let WMEK::Press(_) = event.kind {
+                    self.cancel_modal();
+                    self.invalidate_settings();
+                }
+                context.set_cursor(Some(CursorIcon::Default));
+            }
+            UIItemType::SettingsSection(i) => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    if let Some(m) = self.settings_panel() {
+                        if let Some(p) = m.downcast_ref::<crate::termwindow::settings::SettingsPanel>() {
+                            p.set_section(i);
+                        }
+                    }
+                    self.invalidate_settings();
+                }
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
+            UIItemType::SettingsItem(i) => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    let action = self.settings_panel().and_then(|m| {
+                        m.downcast_ref::<crate::termwindow::settings::SettingsPanel>().and_then(|p| {
+                            crate::termwindow::settings::SECTIONS[p.section()]
+                                .rows
+                                .get(i)
+                                .map(|r| r.action)
+                        })
+                    });
+                    if let Some(action) = action {
+                        self.run_setting(action);
+                    }
+                    self.invalidate_settings();
+                }
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
+            UIItemType::SideTabMenuItem(i) => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    let picked = self.side_tab_menu().and_then(|m| {
+                        m.downcast_ref::<crate::termwindow::sidemenu::SideTabMenu>()
+                            .and_then(|menu| menu.items.get(i).map(|a| (menu.tab_idx, *a)))
+                    });
+                    self.cancel_modal();
+                    if let Some((tab_idx, action)) = picked {
+                        self.run_side_tab_menu_action(tab_idx, action);
+                    }
+                }
+                context.set_cursor(Some(CursorIcon::Default));
+            }
+            UIItemType::SideTabFolder(idx) => {
+                match event.kind {
+                    WMEK::Press(MousePress::Left) => self.open_side_tab_folder(idx),
+                    WMEK::Press(MousePress::Right) => {
+                        self.open_side_tab_menu(idx, event.coords.x as f32, event.coords.y as f32)
+                    }
+                    _ => {}
+                }
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
         }
+    }
+
+    /// A click or wheel over the side tab list. `idx` is the tab under the
+    /// pointer, or `None` over empty space.
+    fn mouse_event_side_tab(
+        &mut self,
+        idx: Option<usize>,
+        event: MouseEvent,
+        context: &dyn WindowOps,
+    ) {
+        match event.kind {
+            WMEK::Press(MousePress::Left) => {
+                if let Some(idx) = idx {
+                    self.activate_tab(idx as isize).ok();
+                    // A second click on the same row soon after: edit its title and description.
+                    let now = std::time::Instant::now();
+                    let double = matches!(
+                        self.side_tab_last_click,
+                        Some((i, at)) if i == idx && now.duration_since(at) < SIDE_TAB_DOUBLE_CLICK
+                    );
+                    if double {
+                        self.side_tab_last_click = None;
+                        self.start_side_tab_edit(idx);
+                    } else {
+                        self.side_tab_last_click = Some((idx, now));
+                    }
+                    self.side_tab_drag_start(idx, event.coords.y as f32);
+                }
+            }
+            WMEK::Press(MousePress::Right) => {
+                if let Some(idx) = idx {
+                    self.open_side_tab_menu(idx, event.coords.x as f32, event.coords.y as f32);
+                }
+            }
+            WMEK::Press(MousePress::Middle) => {
+                if let Some(idx) = idx {
+                    self.close_specific_tab(idx, true);
+                }
+            }
+            WMEK::VertWheel(n) => {
+                // Wheel up shows earlier tabs.
+                self.side_tab_scroll_by(if n > 0 { -3 } else { 3 });
+            }
+            _ => {}
+        }
+        context.set_cursor(Some(CursorIcon::Default));
     }
 
     pub fn mouse_event_close_tab(

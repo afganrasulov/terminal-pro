@@ -642,6 +642,11 @@ pub enum KeyAssignment {
     ResetTerminal,
     OpenUri(String),
     ActivateCommandPalette,
+    /// Focus the search box above the side tab list.
+    ActivateSideTabSearch,
+    ActivateSideTabEdit,
+    /// Open the settings panel (gear at the top right).
+    ActivateSettings,
     ActivateWindow(usize),
     ActivateWindowRelative(isize),
     ActivateWindowRelativeNoWrap(isize),

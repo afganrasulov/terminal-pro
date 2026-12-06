@@ -35,10 +35,10 @@ fn run_confirmation_impl(message: &str, term: &mut TermWizTerminal) -> anyhow::R
     let mut active = ActiveButton::None;
 
     let yes_x = x_pos;
-    let yes_w = 7;
+    let yes_w = 8;
 
     let no_x =  yes_x + yes_w + 8 /* spacer */;
-    let no_w = 6;
+    let no_w = 9;
 
     #[derive(Copy, Clone, PartialEq, Eq)]
     enum ActiveButton {
@@ -70,7 +70,7 @@ fn run_confirmation_impl(message: &str, term: &mut TermWizTerminal) -> anyhow::R
         if active == ActiveButton::Yes {
             changes.push(AttributeChange::Reverse(true).into());
         }
-        changes.push(" [Y]es ".into());
+        changes.push(" [E]vet ".into());
         if active == ActiveButton::Yes {
             changes.push(AttributeChange::Reverse(false).into());
         }
@@ -80,7 +80,7 @@ fn run_confirmation_impl(message: &str, term: &mut TermWizTerminal) -> anyhow::R
         if active == ActiveButton::No {
             changes.push(AttributeChange::Reverse(true).into());
         }
-        changes.push(" [N]o ".into());
+        changes.push(" [H]ayır ".into());
         if active == ActiveButton::No {
             changes.push(AttributeChange::Reverse(false).into());
         }
@@ -94,13 +94,13 @@ fn run_confirmation_impl(message: &str, term: &mut TermWizTerminal) -> anyhow::R
     while let Ok(Some(event)) = term.poll_input(None) {
         match event {
             InputEvent::Key(KeyEvent {
-                key: KeyCode::Char('y' | 'Y'),
+                key: KeyCode::Char('e' | 'E' | 'y' | 'Y'),
                 ..
             }) => {
                 return Ok(true);
             }
             InputEvent::Key(KeyEvent {
-                key: KeyCode::Char('n' | 'N'),
+                key: KeyCode::Char('h' | 'H' | 'n' | 'N'),
                 ..
             })
             | InputEvent::Key(KeyEvent {

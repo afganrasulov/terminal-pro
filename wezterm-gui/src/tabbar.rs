@@ -824,3 +824,255 @@ pub fn parse_status_text(text: &str, default_cell: CellAttributes) -> Line {
     flush_print(&mut print_buffer, &mut cells, &pen);
     Line::from_cells(cells, SEQ_ZERO)
 }
+
+/// One row of the vertical tab list on the left side of the window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SideTabEntry {
+    pub tab_idx: usize,
+    pub tab_id: mux::tab::TabId,
+    pub pane_id: Option<mux::pane::PaneId>,
+    /// The name the user gave (tab title or user var `sekme`), empty when automatic.
+    pub name: String,
+    pub active: bool,
+    pub title: Line,
+    /// Plain text of the title, lower-cased, used for search.
+    pub search_text: String,
+    /// The title as plain text, for the hover card.
+    pub plain_title: String,
+    /// Free text set by the user (user var `sekme_aciklama`).
+    pub description: String,
+    /// The folder of the tab's active pane.
+    pub folder: Option<String>,
+    /// Last use carried over from a previous run (user var `sekme_son`, unix seconds).
+    pub saved_last_used: Option<u64>,
+}
+
+fn pane_folder(pane_id: mux::pane::PaneId) -> Option<String> {
+    let pane = mux::Mux::try_get()?.get_pane(pane_id)?;
+    let url = pane.get_current_working_dir(mux::pane::CachePolicy::AllowStale)?;
+    if url.scheme() != "file" {
+        return None;
+    }
+    url.to_file_path()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Titles for the side tab list. Uses the same `format-tab-title` callback
+/// as the regular tab bar, so names and colors match.
+pub fn side_tab_entries(
+    tab_info: &[TabInformation],
+    pane_info: &[PaneInformation],
+    config: &ConfigHandle,
+    max_width: usize,
+) -> Vec<SideTabEntry> {
+    tab_info
+        .iter()
+        .enumerate()
+        .map(|(tab_idx, tab)| {
+            let title = compute_tab_title(tab, tab_info, pane_info, config, false, max_width);
+            let esc = format_as_escapes(title.items).unwrap_or_default();
+            let mut line = parse_status_text(&esc, CellAttributes::default());
+            if line.len() > max_width {
+                line.resize(max_width, SEQ_ZERO);
+            }
+            let mut search_text = side_tab_fold(&line.as_str());
+            let mut description = String::new();
+            let mut folder = None;
+            let mut saved_last_used = None;
+            let mut name = tab.tab_title.clone();
+            if let Some(pane) = &tab.active_pane {
+                if name.is_empty() {
+                    name = pane.user_vars.get("sekme").cloned().unwrap_or_default();
+                }
+                search_text.push(' ');
+                search_text.push_str(&side_tab_fold(&pane.title));
+                description = pane
+                    .user_vars
+                    .get("sekme_aciklama")
+                    .cloned()
+                    .unwrap_or_default();
+                if !description.is_empty() {
+                    search_text.push(' ');
+                    search_text.push_str(&side_tab_fold(&description));
+                }
+                saved_last_used = pane
+                    .user_vars
+                    .get("sekme_son")
+                    .and_then(|v| v.trim().parse().ok());
+                folder = pane_folder(pane.pane_id);
+            }
+            let plain_title = line
+                .as_str()
+                .trim()
+                .trim_start_matches('●')
+                .trim()
+                .to_string();
+            SideTabEntry {
+                tab_idx,
+                tab_id: tab.tab_id,
+                pane_id: tab.active_pane.as_ref().map(|p| p.pane_id),
+                name,
+                active: tab.is_active,
+                title: line,
+                search_text,
+                plain_title,
+                description,
+                folder,
+                saved_last_used,
+            }
+        })
+        .collect()
+}
+
+/// Where a dragged side tab would land. `rows` are the visible rows as
+/// (tab index, top, height) in screen order; `y` is the pointer. Returns the
+/// tab index to insert before (one past the last row when below the list) and
+/// the y of the drop line between rows.
+pub fn side_tab_drop_slot(rows: &[(usize, f32, f32)], y: f32) -> Option<(usize, f32)> {
+    let last = rows.last()?;
+    for (i, &(idx, top, height)) in rows.iter().enumerate() {
+        if y < top + height / 2. {
+            let line = match i.checked_sub(1).and_then(|p| rows.get(p)) {
+                Some(&(_, ptop, ph)) => (ptop + ph + top) / 2.,
+                None => top - 2.,
+            };
+            return Some((idx, line));
+        }
+    }
+    Some((last.0 + 1, last.1 + last.2 + 2.))
+}
+
+/// The index a tab ends up at when moved from `from` to just before `before`.
+pub fn side_tab_move_target(from: usize, before: usize, count: usize) -> usize {
+    let to = if from < before { before - 1 } else { before };
+    to.min(count.saturating_sub(1))
+}
+
+/// Orders the side list: the active tab first, then the most recently used.
+pub fn side_tab_sort_recent(
+    entries: &mut [SideTabEntry],
+    last_used: &std::collections::HashMap<mux::tab::TabId, u64>,
+) {
+    entries.sort_by_key(|e| {
+        let used = last_used
+            .get(&e.tab_id)
+            .copied()
+            .or(e.saved_last_used)
+            .unwrap_or(0);
+        (!e.active, std::cmp::Reverse(used), e.tab_idx)
+    });
+}
+
+/// "Şu an açık", "5 dakika önce", "3 gündür kullanılmıyor" … for the hover card.
+pub fn side_tab_age_text(active: bool, last_used: Option<u64>, now: u64) -> String {
+    if active {
+        return "Şu an açık".to_string();
+    }
+    let Some(used) = last_used else {
+        return "Bu oturumda henüz açılmadı".to_string();
+    };
+    let secs = now.saturating_sub(used);
+    match secs {
+        0..=59 => "Az önce kullanıldı".to_string(),
+        60..=3599 => format!("{} dakika önce kullanıldı", secs / 60),
+        3600..=86_399 => format!("{} saat önce kullanıldı", secs / 3600),
+        86_400..=172_799 => "Dünden beri kullanılmıyor".to_string(),
+        _ => format!("{} gündür kullanılmıyor", secs / 86_400),
+    }
+}
+
+/// Lower-case for search; dotted/dotless i are treated as the same letter
+/// so that Turkish text matches whichever way it was typed.
+pub fn side_tab_fold(text: &str) -> String {
+    text.to_lowercase().replace('ı', "i").replace("i\u{307}", "i")
+}
+
+/// True when every word of `query` appears in `text` (already folded).
+pub fn side_tab_matches(text: &str, query: &str) -> bool {
+    side_tab_fold(query)
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    #[test]
+    fn drop_slot_between_rows() {
+        let rows = [(0, 0., 20.), (1, 22., 20.), (2, 44., 20.)];
+        assert_eq!(side_tab_drop_slot(&rows, 5.), Some((0, -2.)));
+        assert_eq!(side_tab_drop_slot(&rows, 35.), Some((2, 43.)));
+        assert_eq!(side_tab_drop_slot(&rows, 60.), Some((3, 66.)));
+        assert_eq!(side_tab_drop_slot(&[], 5.), None);
+    }
+
+    #[test]
+    fn move_target_accounts_for_removed_tab() {
+        // Moving down: the tab leaves its place first.
+        assert_eq!(side_tab_move_target(0, 3, 5), 2);
+        // Moving up.
+        assert_eq!(side_tab_move_target(4, 1, 5), 1);
+        // Dropped right below itself: stays.
+        assert_eq!(side_tab_move_target(2, 3, 5), 2);
+        // Past the end.
+        assert_eq!(side_tab_move_target(1, 5, 5), 4);
+    }
+}
+
+#[cfg(test)]
+mod side_tab_tests {
+    use super::{side_tab_fold, side_tab_matches};
+
+    #[test]
+    fn every_word_must_match() {
+        assert!(side_tab_matches("sweep · rust core", "sweep"));
+        assert!(side_tab_matches("sweep · rust core", "core SWEEP"));
+        assert!(!side_tab_matches("sweep · rust core", "sweep swift"));
+        assert!(side_tab_matches("anything", ""));
+    }
+
+    #[test]
+    fn turkish_letters() {
+        assert!(side_tab_matches(&side_tab_fold("Çalışma Alanı"), "ÇALIŞ"));
+        assert!(side_tab_matches(&side_tab_fold("İstanbul"), "istan"));
+    }
+
+    #[test]
+    fn age_text() {
+        use super::side_tab_age_text as age;
+        let now = 1_000_000;
+        assert_eq!(age(true, Some(0), now), "Şu an açık");
+        assert_eq!(age(false, None, now), "Bu oturumda henüz açılmadı");
+        assert_eq!(age(false, Some(now - 10), now), "Az önce kullanıldı");
+        assert_eq!(age(false, Some(now - 300), now), "5 dakika önce kullanıldı");
+        assert_eq!(age(false, Some(now - 7200), now), "2 saat önce kullanıldı");
+        assert_eq!(age(false, Some(now - 90_000), now), "Dünden beri kullanılmıyor");
+        assert_eq!(age(false, Some(now - 3 * 86_400), now), "3 gündür kullanılmıyor");
+    }
+
+    #[test]
+    fn recent_first() {
+        use super::{side_tab_sort_recent, SideTabEntry};
+        let entry = |tab_idx: usize, active: bool, saved: Option<u64>| SideTabEntry {
+            tab_idx,
+            tab_id: tab_idx as mux::tab::TabId,
+            pane_id: None,
+            name: String::new(),
+            active,
+            title: wezterm_term::Line::from_text("", &Default::default(), 0, None),
+            search_text: String::new(),
+            plain_title: String::new(),
+            description: String::new(),
+            folder: None,
+            saved_last_used: saved,
+        };
+        let mut list = vec![entry(0, false, Some(10)), entry(1, false, None), entry(2, true, None), entry(3, false, Some(5))];
+        let mut live = std::collections::HashMap::new();
+        live.insert(3, 50);
+        side_tab_sort_recent(&mut list, &live);
+        let order: Vec<usize> = list.iter().map(|e| e.tab_idx).collect();
+        assert_eq!(order, vec![2, 3, 0, 1]);
+    }
+}

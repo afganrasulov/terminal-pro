@@ -53,6 +53,7 @@ const PLUS_BUTTON: &[Poly] = &[
 impl crate::TermWindow {
     pub fn invalidate_fancy_tab_bar(&mut self) {
         self.fancy_tab_bar.take();
+        self.side_tab_bar.take();
     }
 
     pub fn build_fancy_tab_bar(&self, palette: &ColorPalette) -> anyhow::Result<ComputedElement> {
@@ -87,6 +88,13 @@ impl crate::TermWindow {
             }
             .to_linear()
             .into(),
+        };
+        // Elements inside the bar draw no background of their own: with a
+        // translucent bar (background image) each layer would darken it again.
+        let inner_colors = ElementColors {
+            border: BorderColor::default(),
+            bg: window::color::LinearRgba::TRANSPARENT.into(),
+            text: bar_colors.text.clone(),
         };
         let tab_vertical_alignment = if self.config.tab_bar_at_bottom {
             VerticalAlign::Top
@@ -134,7 +142,7 @@ impl crate::TermWindow {
                         bottom: Dimension::Cells(0.),
                     })
                     .border(BoxDimension::new(Dimension::Pixels(0.)))
-                    .colors(bar_colors.clone()),
+                    .colors(inner_colors.clone()),
                 TabBarItem::NewTabButton => Element::new(
                     &font,
                     ElementContent::Poly {
@@ -428,7 +436,7 @@ impl crate::TermWindow {
         if !left_status.is_empty() {
             children.push(
                 Element::new(&font, ElementContent::Children(left_status))
-                    .colors(bar_colors.clone()),
+                    .colors(inner_colors.clone()),
             );
         }
 
@@ -459,7 +467,7 @@ impl crate::TermWindow {
         children.push(
             Element::new(&font, ElementContent::Children(left_eles))
                 .vertical_align(tab_vertical_alignment)
-                .colors(bar_colors.clone())
+                .colors(inner_colors.clone())
                 .padding(BoxDimension {
                     left: left_padding,
                     right: Dimension::Cells(0.),
@@ -470,7 +478,7 @@ impl crate::TermWindow {
         );
         children.push(
             Element::new(&font, ElementContent::Children(right_eles))
-                .colors(bar_colors.clone())
+                .colors(inner_colors.clone())
                 .float(Float::Right),
         );
 

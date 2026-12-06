@@ -271,6 +271,8 @@ impl crate::TermWindow {
         if self.show_tab_bar {
             self.paint_tab_bar(&mut layers).context("paint_tab_bar")?;
         }
+        self.paint_side_tab_bar().context("paint_side_tab_bar")?;
+        self.paint_settings().context("paint_settings")?;
 
         self.paint_window_borders(&mut layers)
             .context("paint_window_borders")?;

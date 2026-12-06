@@ -73,6 +73,19 @@ pub trait ConnectionOps {
     /// focus away from it.
     fn hide_application(&self) {}
 
+    /// Whether one of this application's windows is in front.
+    fn is_application_active(&self) -> bool {
+        false
+    }
+
+    /// Whether the user asked the system for less motion (accessibility).
+    fn prefers_reduced_motion(&self) -> bool {
+        false
+    }
+
+    /// Bring this application to the front.
+    fn activate_application(&self) {}
+
     /// Perform the system beep/notification sound
     fn beep(&self) {}
 

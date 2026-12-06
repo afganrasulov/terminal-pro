@@ -39,6 +39,8 @@ mod commands;
 mod customglyph;
 mod download;
 mod frontend;
+#[cfg(any(target_os = "macos", windows))]
+mod global_hotkey;
 mod glyphcache;
 mod inputmap;
 mod overlay;
@@ -777,6 +779,19 @@ fn run_terminal_gui(opts: StartCommand, default_domain_name: Option<String>) -> 
 
     let gui = crate::frontend::try_new()?;
     let activity = Activity::new();
+
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        crate::global_hotkey::apply(&config::configuration());
+        let subscription = config::subscribe_to_config_reload(|| {
+            promise::spawn::spawn_into_main_thread(async {
+                crate::global_hotkey::apply(&config::configuration());
+            })
+            .detach();
+            true
+        });
+        std::mem::forget(subscription);
+    }
 
     promise::spawn::spawn(async move {
         if let Err(err) = async_run_terminal_gui(cmd, opts, publish.should_publish()).await {

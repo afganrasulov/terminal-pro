@@ -1,0 +1,1286 @@
+//! Vertical tab list on the left side of the window, with a search box on top.
+//!
+//! Enabled by `side_tab_bar_width`. The terminal area is pushed right by the
+//! same amount (see `side_tab_bar_pixels`, added to the left padding), so the
+//! list never covers terminal content.
+
+use crate::tabbar::{side_tab_drop_slot, side_tab_matches, side_tab_move_target, SideTabEntry};
+use crate::termwindow::box_model::*;
+use crate::termwindow::render::corners::*;
+use crate::termwindow::sideedit::{EditField, SideTabEdit};
+use crate::termwindow::sidemenu::{MenuAction, SideTabMenu};
+use crate::termwindow::sidesearch::SideTabSearch;
+use crate::termwindow::{SideTabDrag, UIItem, UIItemType};
+use crate::utilsprites::RenderMetrics;
+use config::{Dimension, DimensionContext, TabBarColors};
+use window::color::LinearRgba;
+use window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, WindowOps};
+
+/// Width of the side tab list in pixels; zero when it is turned off.
+pub fn side_tab_bar_pixels(config: &config::Config, ctx: DimensionContext) -> f32 {
+    if !config.enable_tab_bar {
+        return 0.;
+    }
+    config
+        .side_tab_bar_width
+        .evaluate_as_pixels(ctx)
+        .max(0.)
+        .floor()
+}
+
+/// Rows of the list, as a share of one title-font cell height.
+const ROW_PADDING: f32 = 0.45;
+const ROW_GAP: f32 = 0.15;
+/// How long the mouse rests on a row before its card appears.
+const HOVER_DELAY: std::time::Duration = std::time::Duration::from_millis(550);
+/// Folder glyph (Nerd Font, bundled with WezTerm).
+const FOLDER_GLYPH: &str = "\u{f07c}";
+/// How far (pixels) the pointer moves with the button held before a row drag starts.
+const DRAG_THRESHOLD: f32 = 6.;
+
+/// The visible tab rows as (tab index, top, height), top to bottom.
+fn side_tab_rows(items: &[UIItem]) -> Vec<(usize, f32, f32)> {
+    let mut rows: Vec<(usize, f32, f32)> = items
+        .iter()
+        .filter_map(|i| match i.item_type {
+            UIItemType::SideTab(idx) => Some((idx, i.y as f32, i.height as f32)),
+            _ => None,
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    rows.dedup_by_key(|r| r.0);
+    rows
+}
+
+fn rounded(radius: Dimension) -> Corners {
+    Corners {
+        top_left: SizedPoly {
+            width: radius,
+            height: radius,
+            poly: TOP_LEFT_ROUNDED_CORNER,
+        },
+        top_right: SizedPoly {
+            width: radius,
+            height: radius,
+            poly: TOP_RIGHT_ROUNDED_CORNER,
+        },
+        bottom_left: SizedPoly {
+            width: radius,
+            height: radius,
+            poly: BOTTOM_LEFT_ROUNDED_CORNER,
+        },
+        bottom_right: SizedPoly {
+            width: radius,
+            height: radius,
+            poly: BOTTOM_RIGHT_ROUNDED_CORNER,
+        },
+    }
+}
+
+impl crate::TermWindow {
+    pub fn side_tab_bar_enabled(&self) -> bool {
+        self.side_tab_bar_width_px() > 0.
+    }
+
+    pub fn side_tab_bar_width_px(&self) -> f32 {
+        side_tab_bar_pixels(
+            &self.config,
+            DimensionContext {
+                dpi: self.dimensions.dpi as f32,
+                pixel_max: self.terminal_size.pixel_width as f32,
+                pixel_cell: self.render_metrics.cell_size.width as f32,
+            },
+        )
+    }
+
+    /// Starts watching a row press for a drag. Rows keep their own order only
+    /// when the list is not sorted by last use.
+    pub fn side_tab_drag_start(&mut self, tab_idx: usize, y: f32) {
+        if self.config.side_tab_bar_recent_first || self.side_tab_edit().is_some() {
+            return;
+        }
+        let top = side_tab_rows(&self.ui_items)
+            .into_iter()
+            .find(|r| r.0 == tab_idx)
+            .map(|r| r.1)
+            .unwrap_or(y);
+        self.side_tab_drag = Some(SideTabDrag {
+            tab_idx,
+            start_y: y,
+            y,
+            grab: y - top,
+            moving: false,
+        });
+    }
+
+    /// Pointer moves and the release while a side tab row is held down.
+    /// Returns true when the event belonged to a drag.
+    pub fn side_tab_drag_event(&mut self, event: &MouseEvent, context: &dyn WindowOps) -> bool {
+        let Some(mut drag) = self.side_tab_drag else {
+            return false;
+        };
+        let y = event.coords.y as f32;
+        match event.kind {
+            WMEK::Move => {
+                if !self.current_mouse_buttons.contains(&MousePress::Left) {
+                    self.side_tab_drag = None;
+                    if drag.moving {
+                        self.invalidate_side_tab_bar();
+                    }
+                    return false;
+                }
+                if !drag.moving && (y - drag.start_y).abs() < DRAG_THRESHOLD {
+                    return false;
+                }
+                if !drag.moving {
+                    self.side_tab_hover = None;
+                    self.side_tab_last_click = None;
+                }
+                drag.moving = true;
+                drag.y = y;
+                self.side_tab_drag = Some(drag);
+                // Held near the top or bottom of the list: scroll it.
+                let rows = side_tab_rows(&self.ui_items);
+                if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+                    let edge = first.2 * 0.5;
+                    if y < first.1 + edge {
+                        self.side_tab_scroll_by(-1);
+                    } else if y > last.1 + last.2 - edge {
+                        self.side_tab_scroll_by(1);
+                    }
+                }
+                self.invalidate_side_tab_bar();
+                context.set_cursor(Some(CursorIcon::Grabbing));
+                true
+            }
+            WMEK::Release(MousePress::Left) => {
+                self.side_tab_drag = None;
+                if !drag.moving {
+                    return false;
+                }
+                self.current_mouse_capture = None;
+                self.current_mouse_buttons.retain(|p| *p != MousePress::Left);
+                let rows = side_tab_rows(&self.ui_items);
+                if let Some((before, _)) = side_tab_drop_slot(&rows, y) {
+                    self.move_side_tab(drag.tab_idx, before);
+                }
+                self.invalidate_side_tab_bar();
+                context.set_cursor(Some(CursorIcon::Default));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves a tab so it sits just before the tab at `before`.
+    fn move_side_tab(&mut self, from: usize, before: usize) {
+        let count = self.side_tabs.len();
+        if from >= count {
+            return;
+        }
+        let to = side_tab_move_target(from, before, count);
+        if to == from {
+            return;
+        }
+        if self.activate_tab(from as isize).is_ok() {
+            if let Err(err) = self.move_tab(to) {
+                log::warn!("side tab move: {err:#}");
+            }
+        }
+    }
+
+    pub fn invalidate_side_tab_bar(&mut self) {
+        self.side_tab_bar.take();
+        if let Some(window) = self.window.as_ref() {
+            window.invalidate();
+        }
+    }
+
+    /// The search modal, when the search box has focus.
+    pub fn side_tab_search(&self) -> Option<std::rc::Rc<dyn crate::termwindow::modal::Modal>> {
+        self.get_modal()
+            .filter(|m| m.downcast_ref::<SideTabSearch>().is_some())
+    }
+
+    /// The in-place editor, when a row is being edited.
+    pub fn side_tab_edit(&self) -> Option<std::rc::Rc<dyn crate::termwindow::modal::Modal>> {
+        self.get_modal()
+            .filter(|m| m.downcast_ref::<SideTabEdit>().is_some())
+    }
+
+    /// Turns the row of tab `tab_idx` into title + description fields.
+    pub fn start_side_tab_edit(&mut self, tab_idx: usize) {
+        let Some(entry) = self.side_tabs.iter().find(|t| t.tab_idx == tab_idx).cloned() else {
+            return;
+        };
+        self.side_tab_hover = None;
+        self.set_modal(std::rc::Rc::new(SideTabEdit::new(&entry)));
+        self.invalidate_side_tab_bar();
+    }
+
+    /// Tabs that match the current search, in order.
+    pub fn side_tabs_filtered(&self) -> Vec<SideTabEntry> {
+        let query = self
+            .side_tab_search()
+            .and_then(|m| m.downcast_ref::<SideTabSearch>().map(|s| s.query()))
+            .unwrap_or_default();
+        self.side_tabs
+            .iter()
+            .filter(|t| side_tab_matches(&t.search_text, &query))
+            .cloned()
+            .collect()
+    }
+
+    pub fn activate_side_tab_search(&mut self) {
+        if !self.side_tab_bar_enabled() {
+            // No side list: fall back to the built-in fuzzy tab launcher.
+            let args = config::keyassignment::LauncherActionArgs {
+                flags: config::keyassignment::LauncherFlags::FUZZY
+                    | config::keyassignment::LauncherFlags::TABS,
+                title: None,
+                help_text: None,
+                fuzzy_help_text: None,
+                alphabet: None,
+            };
+            self.show_launcher_impl(args, 0);
+            return;
+        }
+        if self.side_tab_search().is_some() {
+            self.cancel_modal();
+        } else {
+            self.side_tab_scroll = 0;
+            self.set_modal(std::rc::Rc::new(SideTabSearch::new()));
+        }
+        self.invalidate_side_tab_bar();
+    }
+
+    pub fn side_tab_hover_start(&mut self, idx: usize) {
+        if matches!(self.side_tab_hover, Some((i, _)) if i == idx) {
+            return;
+        }
+        self.side_tab_hover = Some((idx, std::time::Instant::now()));
+        if let Some(window) = self.window.clone() {
+            promise::spawn::spawn(async move {
+                smol::Timer::after(HOVER_DELAY).await;
+                window.invalidate();
+            })
+            .detach();
+        }
+    }
+
+    /// The right-click menu, when it is open.
+    pub fn side_tab_menu(&self) -> Option<std::rc::Rc<dyn crate::termwindow::modal::Modal>> {
+        self.get_modal()
+            .filter(|m| m.downcast_ref::<SideTabMenu>().is_some())
+    }
+
+    pub fn open_side_tab_menu(&mut self, tab_idx: usize, x: f32, y: f32) {
+        let has_folder = self
+            .side_tabs
+            .iter()
+            .find(|t| t.tab_idx == tab_idx)
+            .is_some_and(|t| t.folder.is_some());
+        self.side_tab_hover = None;
+        self.set_modal(std::rc::Rc::new(SideTabMenu::new(tab_idx, x, y, has_folder)));
+        self.invalidate_side_tab_bar();
+    }
+
+    pub fn run_side_tab_menu_action(&mut self, tab_idx: usize, action: MenuAction) {
+        let entry = self.side_tabs.iter().find(|t| t.tab_idx == tab_idx).cloned();
+        let folder = entry.as_ref().and_then(|e| e.folder.clone());
+        match action {
+            MenuAction::Edit => {
+                self.activate_tab(tab_idx as isize).ok();
+                self.start_side_tab_edit(tab_idx);
+            }
+            MenuAction::Icon => {
+                self.activate_tab(tab_idx as isize).ok();
+                self.emit_window_event("side-tab-icon", None);
+            }
+            MenuAction::Color => {
+                self.activate_tab(tab_idx as isize).ok();
+                self.emit_window_event("side-tab-color", None);
+            }
+            MenuAction::OpenFolder => self.open_side_tab_folder(tab_idx),
+            MenuAction::NewTabHere => {
+                if let (Some(folder), Some(pane)) = (folder, self.get_active_pane_or_overlay()) {
+                    let spawn = config::keyassignment::SpawnCommand {
+                        cwd: Some(folder.into()),
+                        ..Default::default()
+                    };
+                    self.perform_key_assignment(
+                        &pane,
+                        &config::keyassignment::KeyAssignment::SpawnCommandInNewTab(spawn),
+                    )
+                    .ok();
+                }
+            }
+            MenuAction::CopyPath => {
+                if let Some(folder) = folder {
+                    self.copy_to_clipboard(
+                        config::keyassignment::ClipboardCopyDestination::ClipboardAndPrimarySelection,
+                        folder,
+                    );
+                }
+            }
+            MenuAction::ParkClaude => {
+                let pane_id = entry.and_then(|e| e.pane_id);
+                self.emit_window_event("side-tab-park", pane_id);
+            }
+            MenuAction::Close => self.close_specific_tab(tab_idx, true),
+        }
+        self.invalidate_side_tab_bar();
+    }
+
+    /// Opens the tab's folder in Finder / Explorer.
+    pub fn open_side_tab_folder(&mut self, tab_idx: usize) {
+        let Some(folder) = self
+            .side_tabs
+            .iter()
+            .find(|t| t.tab_idx == tab_idx)
+            .and_then(|t| t.folder.clone())
+        else {
+            return;
+        };
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(windows) {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        if let Err(err) = std::process::Command::new(opener).arg(&folder).spawn() {
+            log::error!("open folder {folder}: {err:#}");
+        }
+    }
+
+    /// Height of one row, used for scrolling.
+    fn side_row_height(&self, metrics: &RenderMetrics) -> f32 {
+        let cell = metrics.cell_size.height as f32;
+        cell * (1. + 2. * ROW_PADDING + ROW_GAP)
+    }
+
+    fn side_list_area(&self) -> euclid::Rect<f32, ()> {
+        let border = self.get_os_border();
+        let top_bar = if self.show_tab_bar && !self.config.tab_bar_at_bottom {
+            self.tab_bar_pixel_height().unwrap_or(0.)
+        } else {
+            0.
+        };
+        let bottom_bar = if self.show_tab_bar && self.config.tab_bar_at_bottom {
+            self.tab_bar_pixel_height().unwrap_or(0.)
+        } else {
+            0.
+        };
+        let y = border.top.get() as f32 + top_bar;
+        let height = (self.dimensions.pixel_height as f32
+            - y
+            - bottom_bar
+            - border.bottom.get() as f32)
+            .max(0.);
+        euclid::rect(
+            border.left.get() as f32,
+            y,
+            self.side_tab_bar_width_px(),
+            height,
+        )
+    }
+
+    /// How many rows fit below the search box.
+    fn side_rows_that_fit(&self, metrics: &RenderMetrics) -> usize {
+        let area = self.side_list_area();
+        let search = self.side_row_height(metrics) * 1.6;
+        ((area.height() - search) / self.side_row_height(metrics))
+            .floor()
+            .max(1.) as usize
+    }
+
+    pub fn side_tab_scroll_by(&mut self, rows: isize) {
+        let total = self.side_tabs_filtered().len();
+        let fits = self
+            .fonts
+            .title_font()
+            .map(|f| self.side_rows_that_fit(&RenderMetrics::with_font_metrics(&f.metrics())))
+            .unwrap_or(1);
+        let max = total.saturating_sub(fits) as isize;
+        let next = (self.side_tab_scroll as isize + rows).clamp(0, max.max(0));
+        if next as usize != self.side_tab_scroll {
+            self.side_tab_scroll = next as usize;
+            self.invalidate_side_tab_bar();
+        }
+    }
+
+    pub fn build_side_tab_bar(&mut self) -> anyhow::Result<ComputedElement> {
+        let font = self.fonts.title_font()?;
+        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
+        let palette = self.palette().clone();
+        let colors = self
+            .config
+            .colors
+            .as_ref()
+            .and_then(|c| c.tab_bar.as_ref())
+            .cloned()
+            .unwrap_or_else(TabBarColors::default);
+        let area = self.side_list_area();
+
+        let bar_bg: LinearRgba = if self.focused.is_some() {
+            self.config.window_frame.active_titlebar_bg
+        } else {
+            self.config.window_frame.inactive_titlebar_bg
+        }
+        .to_linear();
+        let bar_fg: LinearRgba = self.config.window_frame.active_titlebar_fg.to_linear();
+        let active = colors.active_tab();
+        let inactive = colors.inactive_tab();
+        let hover = colors.inactive_tab_hover();
+
+        let search = self.side_tab_search();
+        let search_state = search
+            .as_ref()
+            .and_then(|m| m.downcast_ref::<SideTabSearch>().map(|s| (s.query(), s.selected())));
+        let filtered = self.side_tabs_filtered();
+
+        // Keep the active tab (or the search selection) in view.
+        let fits = self.side_rows_that_fit(&metrics);
+        let focus_row = match &search_state {
+            Some((_, selected)) => Some((*selected).min(filtered.len().saturating_sub(1))),
+            None => filtered.iter().position(|t| t.active),
+        };
+        if let Some(row) = focus_row {
+            if row < self.side_tab_scroll {
+                self.side_tab_scroll = row;
+            } else if row >= self.side_tab_scroll + fits {
+                self.side_tab_scroll = row + 1 - fits;
+            }
+        }
+        self.side_tab_scroll = self
+            .side_tab_scroll
+            .min(filtered.len().saturating_sub(fits));
+
+        let radius = Dimension::Cells(0.45);
+        let mut children = vec![];
+        // Rows fill the panel: content width = panel - margins - padding - border.
+        let cell_w = metrics.cell_size.width as f32;
+        let fill = |padding_cells: f32| {
+            Some(Dimension::Pixels(
+                (area.width() - cell_w * (1.2 + 2. * padding_cells)).max(0.),
+            ))
+        };
+
+        // Search box.
+        let (search_text, search_is_placeholder) = match &search_state {
+            Some((query, _)) if !query.is_empty() => (format!("{query}▏"), false),
+            Some(_) => ("▏".to_string(), false),
+            None => (
+                format!("⌕  {}", self.config.side_tab_bar_search_placeholder),
+                true,
+            ),
+        };
+        let field_bg = LinearRgba::with_components(
+            bar_fg.0, bar_fg.1, bar_fg.2, if search.is_some() { 0.14 } else { 0.07 },
+        );
+        
+        children.push(
+            Element::new(&font, ElementContent::Text(search_text))
+                .display(DisplayType::Block)
+                .item_type(UIItemType::SideTabSearch)
+                .min_width(fill(0.7))
+                .margin(BoxDimension {
+                    left: Dimension::Cells(0.6),
+                    right: Dimension::Cells(0.6),
+                    top: Dimension::Cells(0.5),
+                    bottom: Dimension::Cells(0.5),
+                })
+                .padding(BoxDimension {
+                    left: Dimension::Cells(0.7),
+                    right: Dimension::Cells(0.7),
+                    top: Dimension::Cells(0.45),
+                    bottom: Dimension::Cells(0.45),
+                })
+                .border_corners(Some(rounded(radius)))
+                .colors(ElementColors {
+                    border: BorderColor::new(field_bg),
+                    bg: field_bg.into(),
+                    text: if search_is_placeholder {
+                        bar_fg.mul_alpha(0.5).into()
+                    } else {
+                        bar_fg.into()
+                    },
+                }),
+        );
+
+        if filtered.is_empty() {
+            children.push(
+                Element::new(&font, ElementContent::Text("—".to_string()))
+                    .display(DisplayType::Block)
+                    .margin(BoxDimension {
+                        left: Dimension::Cells(1.3),
+                        right: Dimension::Cells(0.),
+                        top: Dimension::Cells(0.3),
+                        bottom: Dimension::Cells(0.),
+                    })
+                    .colors(ElementColors {
+                        border: BorderColor::default(),
+                        bg: LinearRgba::TRANSPARENT.into(),
+                        text: bar_fg.mul_alpha(0.45).into(),
+                    }),
+            );
+        }
+
+        let selected_row = search_state.as_ref().map(|(_, s)| *s);
+        let editing = self.side_tab_edit().and_then(|m| {
+            m.downcast_ref::<SideTabEdit>()
+                .map(|e| (e.tab_idx, e.title(), e.description(), e.field()))
+        });
+        for (row, entry) in filtered
+            .iter()
+            .enumerate()
+            .skip(self.side_tab_scroll)
+            .take(fits)
+        {
+            if let Some((_, title, description, field)) =
+                editing.as_ref().filter(|e| e.0 == entry.tab_idx)
+            {
+                let base = entry
+                    .title
+                    .get_cell(0)
+                    .and_then(|c| match c.attrs().background() {
+                        wezterm_term::color::ColorAttribute::Default => None,
+                        col => Some(palette.resolve_bg(col).to_linear()),
+                    })
+                    .unwrap_or(active.bg_color.to_linear());
+                let text_fg = active.fg_color.to_linear();
+                let visible = ((area.width() / cell_w) - 3.5).max(4.) as usize;
+                let field_el = |value: &str, placeholder: &str, focused: bool, top: f32, which: usize| {
+                    let shown = if focused {
+                        let tail: String = value
+                            .chars()
+                            .rev()
+                            .take(visible.saturating_sub(1))
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        format!("{tail}▏")
+                    } else if value.is_empty() {
+                        placeholder.to_string()
+                    } else {
+                        value.chars().take(visible).collect()
+                    };
+                    let color = if value.is_empty() && !focused {
+                        text_fg.mul_alpha(0.45)
+                    } else {
+                        text_fg
+                    };
+                    let bg = if focused {
+                        LinearRgba::with_components(0., 0., 0., 0.28)
+                    } else {
+                        LinearRgba::with_components(0., 0., 0., 0.12)
+                    };
+                    Element::new(&font, ElementContent::Text(shown))
+                        .display(DisplayType::Block)
+                        .item_type(UIItemType::SideTabEditField(which))
+                        .min_width(fill(0.5 + 0.4))
+                        .margin(BoxDimension {
+                            left: Dimension::Cells(0.),
+                            right: Dimension::Cells(0.),
+                            top: Dimension::Cells(top),
+                            bottom: Dimension::Cells(0.),
+                        })
+                        .padding(BoxDimension {
+                            left: Dimension::Cells(0.4),
+                            right: Dimension::Cells(0.4),
+                            top: Dimension::Cells(0.25),
+                            bottom: Dimension::Cells(0.25),
+                        })
+                        .border_corners(Some(rounded(Dimension::Cells(0.35))))
+                        .colors(ElementColors {
+                            border: BorderColor::new(bg),
+                            bg: bg.into(),
+                            text: color.into(),
+                        })
+                };
+                let auto_name = if entry.plain_title.is_empty() {
+                    "Ad ver".to_string()
+                } else {
+                    entry.plain_title.clone()
+                };
+                let parts = vec![
+                    field_el(title, &auto_name, *field == EditField::Title, 0., 0),
+                    field_el(description, "Açıklama ekle…", *field == EditField::Description, 0.3, 1),
+                    Element::new(&font, ElementContent::Text("Enter kaydet · Tab geç · Esc vazgeç".to_string()))
+                        .display(DisplayType::Block)
+                        .margin(BoxDimension {
+                            left: Dimension::Cells(0.2),
+                            right: Dimension::Cells(0.),
+                            top: Dimension::Cells(0.35),
+                            bottom: Dimension::Cells(0.),
+                        })
+                        .colors(ElementColors {
+                            border: BorderColor::default(),
+                            bg: LinearRgba::TRANSPARENT.into(),
+                            text: text_fg.mul_alpha(0.5).into(),
+                        }),
+                ];
+                children.push(
+                    Element::new(&font, ElementContent::Children(parts))
+                        .display(DisplayType::Block)
+                        .item_type(UIItemType::SideTab(entry.tab_idx))
+                        .min_width(fill(0.5))
+                        .max_width(Some(Dimension::Pixels(area.width() - cell_w * 1.2)))
+                        .margin(BoxDimension {
+                            left: Dimension::Cells(0.6),
+                            right: Dimension::Cells(0.6),
+                            top: Dimension::Cells(0.),
+                            bottom: Dimension::Cells(ROW_GAP),
+                        })
+                        .padding(BoxDimension {
+                            left: Dimension::Cells(0.45),
+                            right: Dimension::Cells(0.45),
+                            top: Dimension::Cells(0.45),
+                            bottom: Dimension::Cells(0.45),
+                        })
+                        .border_corners(Some(rounded(radius)))
+                        .colors(ElementColors {
+                            border: BorderColor::new(base),
+                            bg: base.into(),
+                            text: text_fg.into(),
+                        }),
+                );
+                continue;
+            }
+            let is_selected = selected_row == Some(row);
+            // A color set by format-tab-title (e.g. `sekme` in the shell) wins.
+            let custom_bg = entry.title.get_cell(0).and_then(|c| match c.attrs().background() {
+                wezterm_term::color::ColorAttribute::Default => None,
+                col => Some(palette.resolve_bg(col).to_linear()),
+            });
+            let (bg, fg) = if entry.active {
+                (active.bg_color.to_linear(), active.fg_color.to_linear())
+            } else {
+                (inactive.bg_color.to_linear(), inactive.fg_color.to_linear())
+            };
+            let bg = custom_bg.unwrap_or(bg);
+            let bg = match (is_selected, custom_bg) {
+                (true, None) => active.bg_color.to_linear(),
+                // A colored tab under the search selection gets lighter.
+                (true, Some(c)) => LinearRgba::with_components(
+                    c.0 + (1. - c.0) * 0.3,
+                    c.1 + (1. - c.1) * 0.3,
+                    c.2 + (1. - c.2) * 0.3,
+                    c.3,
+                ),
+                _ => bg,
+            };
+            let dragged = matches!(
+                self.side_tab_drag,
+                Some(d) if d.moving && d.tab_idx == entry.tab_idx
+            );
+            // The row in hand is lifted: a touch lighter than its resting color.
+            let bg = if dragged {
+                LinearRgba::with_components(
+                    bg.0 + (1. - bg.0) * 0.07,
+                    bg.1 + (1. - bg.1) * 0.07,
+                    bg.2 + (1. - bg.2) * 0.07,
+                    1.,
+                )
+            } else {
+                bg
+            };
+            let edge = bg;
+            let mut row_parts = vec![Element::with_line(&font, &entry.title, &palette).colors(
+                ElementColors {
+                    border: BorderColor::default(),
+                    bg: LinearRgba::TRANSPARENT.into(),
+                    text: fg.into(),
+                },
+            )];
+            if entry.folder.is_some() {
+                row_parts.push(
+                    Element::new(&font, ElementContent::Text(FOLDER_GLYPH.to_string()))
+                        .float(Float::Right)
+                        .item_type(UIItemType::SideTabFolder(entry.tab_idx))
+                        .padding(BoxDimension {
+                            left: Dimension::Cells(0.4),
+                            right: Dimension::Cells(0.2),
+                            top: Dimension::Cells(0.),
+                            bottom: Dimension::Cells(0.),
+                        })
+                        .colors(ElementColors {
+                            border: BorderColor::default(),
+                            bg: LinearRgba::TRANSPARENT.into(),
+                            text: fg.mul_alpha(0.4).into(),
+                        })
+                        .hover_colors(Some(ElementColors {
+                            border: BorderColor::default(),
+                            bg: LinearRgba::TRANSPARENT.into(),
+                            text: fg.into(),
+                        })),
+                );
+            }
+            children.push(
+                Element::new(&font, ElementContent::Children(row_parts))
+                    .display(DisplayType::Block)
+                    .item_type(UIItemType::SideTab(entry.tab_idx))
+                    .min_width(fill(0.5))
+                    .max_width(Some(Dimension::Pixels(area.width() - cell_w * 1.2)))
+                    .margin(BoxDimension {
+                        left: Dimension::Cells(0.6),
+                        right: Dimension::Cells(0.6),
+                        top: Dimension::Cells(0.),
+                        bottom: Dimension::Cells(ROW_GAP),
+                    })
+                    .padding(BoxDimension {
+                        left: Dimension::Cells(0.5),
+                        right: Dimension::Cells(0.5),
+                        top: Dimension::Cells(ROW_PADDING),
+                        bottom: Dimension::Cells(ROW_PADDING),
+                    })
+                    .border_corners(Some(rounded(radius)))
+                    .colors(ElementColors {
+                        border: BorderColor::new(edge),
+                        bg: bg.into(),
+                        text: fg.into(),
+                    })
+                    .hover_colors(if entry.active {
+                        None
+                    } else {
+                        Some(ElementColors {
+                            border: BorderColor::new(custom_bg.unwrap_or(hover.bg_color.to_linear())),
+                            bg: custom_bg.unwrap_or(hover.bg_color.to_linear()).into(),
+                            text: hover.fg_color.to_linear().into(),
+                        })
+                    }),
+            );
+        }
+
+        // A thin line separating the list from the terminal.
+        let divider = LinearRgba::with_components(bar_fg.0, bar_fg.1, bar_fg.2, 0.08);
+        let list = Element::new(&font, ElementContent::Children(children))
+            .display(DisplayType::Block)
+            .item_type(UIItemType::SideTabBar)
+            .min_width(Some(Dimension::Pixels(area.width())))
+            .max_width(Some(Dimension::Pixels(area.width())))
+            .min_height(Some(Dimension::Pixels(area.height())))
+            .border(BoxDimension {
+                left: Dimension::Pixels(0.),
+                right: Dimension::Pixels(1.),
+                top: Dimension::Pixels(0.),
+                bottom: Dimension::Pixels(0.),
+            })
+            .colors(ElementColors {
+                border: BorderColor {
+                    left: bar_bg,
+                    top: bar_bg,
+                    right: divider,
+                    bottom: bar_bg,
+                },
+                bg: bar_bg.into(),
+                text: bar_fg.into(),
+            });
+
+        let mut computed = self.compute_element(
+            &LayoutContext {
+                height: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: area.height(),
+                    pixel_cell: metrics.cell_size.height as f32,
+                },
+                width: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: area.width(),
+                    pixel_cell: metrics.cell_size.width as f32,
+                },
+                bounds: euclid::rect(0., 0., area.width(), area.height()),
+                metrics: &metrics,
+                gl_state: self.render_state.as_ref().unwrap(),
+                zindex: 10,
+            },
+            &list,
+        )?;
+        computed.translate(euclid::vec2(area.min_x(), area.min_y()));
+        Ok(computed)
+    }
+
+    /// Whether rows may move on screen (off when the system asks for less motion).
+    fn side_tab_motion(&self) -> bool {
+        use window::ConnectionOps;
+        self.config.side_tab_bar_animations
+            && !window::Connection::get().is_some_and(|c| c.prefers_reduced_motion())
+    }
+
+    /// Asks for one more frame while something in the list is moving.
+    pub(crate) fn side_tab_next_frame(&self) {
+        if self.side_anim_pending.replace(true) {
+            return;
+        }
+        let pending = self.side_anim_pending.clone();
+        if let Some(window) = self.window.clone() {
+            promise::spawn::spawn(async move {
+                smol::Timer::after(crate::termwindow::sideanim::FRAME).await;
+                pending.set(false);
+                window.invalidate();
+            })
+            .detach();
+        } else {
+            pending.set(false);
+        }
+    }
+
+    pub fn paint_side_tab_bar(&mut self) -> anyhow::Result<()> {
+        if !self.side_tab_bar_enabled() {
+            return Ok(());
+        }
+        if self.side_tab_bar.is_none() {
+            let built = self.build_side_tab_bar()?;
+            self.side_tab_bar.replace(built);
+        }
+        let motion = self.side_tab_motion();
+        let dt = self.side_anim.tick();
+        let scrolled = self.side_anim.note_scroll(self.side_tab_scroll);
+        let drag = self.side_tab_drag.filter(|d| d.moving);
+
+        let computed = self.side_tab_bar.as_ref().expect("built above");
+        let mut ui_items = computed.ui_items();
+        let rows = side_tab_rows(&ui_items);
+
+        // Where each row should be this frame, and where it is drawn.
+        let mut offsets: std::collections::HashMap<usize, f32> = Default::default();
+        let mut moving = false;
+        let from = drag.and_then(|d| rows.iter().position(|r| r.0 == d.tab_idx));
+        let gap_info = match (drag, from) {
+            (Some(d), Some(from)) => {
+                let before = side_tab_drop_slot(&rows, d.y)
+                    .and_then(|(b, _)| rows.iter().position(|r| r.0 == b))
+                    .unwrap_or(rows.len());
+                let gap = match (rows.first(), rows.get(1)) {
+                    (Some(a), Some(b)) => (b.1 - a.1 - a.2).max(0.),
+                    _ => 0.,
+                };
+                Some((from, before, rows[from].2 + gap))
+            }
+            _ => None,
+        };
+        let pitch = match (rows.first(), rows.get(1)) {
+            (Some(a), Some(b)) => b.1 - a.1,
+            (Some(a), None) => a.2,
+            _ => 0.,
+        };
+        let list_top = rows.first().map(|r| r.1).unwrap_or(0.);
+        let mut fades: std::collections::HashMap<usize, f32> = Default::default();
+        let mut ids = vec![];
+        for (pos, &(idx, top, _)) in rows.iter().enumerate() {
+            let Some(id) = self.side_tabs.iter().find(|t| t.tab_idx == idx).map(|t| t.tab_id)
+            else {
+                continue;
+            };
+            ids.push(id);
+            let in_hand = drag.is_some_and(|d| d.tab_idx == idx);
+            let target = match (drag, gap_info) {
+                (Some(d), _) if in_hand => d.y - d.grab,
+                (_, Some((from, before, pitch))) if motion => {
+                    top + crate::termwindow::sideanim::drag_shift(pos, from, before, pitch)
+                }
+                _ => top,
+            };
+            // Scrolled into view: it comes from where it was before the scroll.
+            let enter_from = (scrolled != 0).then(|| target + scrolled as f32 * pitch);
+            let shown = self.side_anim.glide(id, target, dt, in_hand || !motion, enter_from);
+            if !in_hand {
+                let alpha = crate::termwindow::sideanim::edge_alpha(shown, list_top, pitch);
+                if alpha < 1. {
+                    fades.insert(idx, alpha);
+                }
+            }
+            if (shown - target).abs() > 0.01 {
+                moving = true;
+            }
+            if (shown - top).abs() > 0.01 {
+                offsets.insert(idx, shown - top);
+            }
+        }
+        self.side_anim.retain(&ids);
+
+        let gl_state = self.render_state.as_ref().unwrap();
+        if offsets.is_empty() {
+            self.render_element(computed, gl_state, None)?;
+        } else {
+            let mut shifted = computed.clone();
+            if let ComputedElementContent::Children(kids) = &mut shifted.content {
+                for kid in kids.iter_mut() {
+                    if let Some(UIItemType::SideTab(idx)) = kid.item_type {
+                        if let Some(dy) = offsets.get(&idx) {
+                            kid.translate(euclid::vec2(0., *dy));
+                        }
+                        if let Some(alpha) = fades.get(&idx) {
+                            crate::termwindow::sideanim::fade(kid, *alpha);
+                        }
+                    }
+                }
+                // The row in hand is drawn last, above the others.
+                if let Some(d) = drag {
+                    if let Some(i) = kids
+                        .iter()
+                        .position(|k| k.item_type == Some(UIItemType::SideTab(d.tab_idx)))
+                    {
+                        let row = kids.remove(i);
+                        kids.push(row);
+                    }
+                }
+            }
+            self.render_element(&shifted, gl_state, None)?;
+        }
+
+        let editing = self.side_tab_edit().is_some();
+        // Right after a card closed, the next one shows at once (no delay, no fade).
+        let warm = self.side_anim.card.is_some()
+            || self
+                .side_anim
+                .card_gone
+                .is_some_and(|g| g.elapsed() < std::time::Duration::from_millis(300));
+        let row = self
+            .side_tab_hover
+            .filter(|_| !editing && drag.is_none())
+            .and_then(|(idx, since)| {
+                (warm || since.elapsed() >= HOVER_DELAY)
+                    .then(|| {
+                        ui_items
+                            .iter()
+                            .find(|i| i.item_type == UIItemType::SideTab(idx))
+                            .map(|i| (idx, i.y as f32, i.height as f32))
+                    })
+                    .flatten()
+            });
+        let card_t = match row {
+            Some((idx, _, _)) => {
+                let now = std::time::Instant::now();
+                match self.side_anim.card {
+                    Some((i, since)) if i == idx => {
+                        crate::termwindow::sideanim::progress(since, crate::termwindow::sideanim::POP_IN)
+                    }
+                    _ => {
+                        let since = if warm {
+                            now.checked_sub(crate::termwindow::sideanim::POP_IN).unwrap_or(now)
+                        } else {
+                            now
+                        };
+                        self.side_anim.card = Some((idx, since));
+                        if warm {
+                            1.
+                        } else {
+                            0.
+                        }
+                    }
+                }
+            }
+            None => {
+                if self.side_anim.card.take().is_some() {
+                    self.side_anim.card_gone = Some(std::time::Instant::now());
+                }
+                1.
+            }
+        };
+        self.ui_items.append(&mut ui_items);
+        if let Some((idx, y, height)) = row {
+            let dy = offsets.get(&idx).copied().unwrap_or(0.);
+            self.paint_side_tab_card(idx, y + dy, height, card_t, motion)?;
+        }
+        let menu_t = self.paint_side_tab_menu(motion)?;
+        if moving || card_t < 1. || menu_t < 1. {
+            self.side_tab_next_frame();
+        }
+        Ok(())
+    }
+
+    /// Draws the open menu; returns how far its entrance has come (1 = done).
+    fn paint_side_tab_menu(&mut self, motion: bool) -> anyhow::Result<f32> {
+        let Some(modal) = self.side_tab_menu() else {
+            self.side_anim.menu = None;
+            return Ok(1.);
+        };
+        let Some(menu) = modal.downcast_ref::<SideTabMenu>() else {
+            return Ok(1.);
+        };
+        let since = *self.side_anim.menu.get_or_insert_with(std::time::Instant::now);
+        let t = crate::termwindow::sideanim::progress(since, crate::termwindow::sideanim::POP_IN);
+        let font = self.fonts.title_font()?;
+        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
+        let fg: LinearRgba = self.config.window_frame.active_titlebar_fg.to_linear();
+        let base: LinearRgba = self.config.window_frame.active_titlebar_bg.to_linear();
+        let lift = |k: f32| {
+            LinearRgba::with_components(
+                base.0 + (1. - base.0) * k,
+                base.1 + (1. - base.1) * k,
+                base.2 + (1. - base.2) * k,
+                1.,
+            )
+        };
+        let menu_bg = lift(0.022);
+        let item_hover = lift(0.07);
+        let danger = LinearRgba::with_components(0.93, 0.33, 0.36, 1.);
+        let rule = LinearRgba::with_components(fg.0, fg.1, fg.2, 0.1);
+
+        let mut children = vec![];
+        for (i, action) in menu.items.iter().enumerate() {
+            let text_color = if action.is_destructive() { danger } else { fg };
+            let selected = menu.selected() == Some(i);
+            let row_bg = if selected { item_hover } else { menu_bg };
+            children.push(
+                Element::new(
+                    &font,
+                    ElementContent::Text(format!("{}   {}", action.glyph(), action.label())),
+                )
+                .display(DisplayType::Block)
+                .item_type(UIItemType::SideTabMenuItem(i))
+                .min_width(Some(Dimension::Cells(24.)))
+                .margin(BoxDimension {
+                    left: Dimension::Cells(0.),
+                    right: Dimension::Cells(0.),
+                    top: Dimension::Pixels(if action.starts_group() && i > 0 { 7. } else { 0. }),
+                    bottom: Dimension::Cells(0.),
+                })
+                .border(BoxDimension {
+                    left: Dimension::Pixels(0.),
+                    right: Dimension::Pixels(0.),
+                    top: Dimension::Pixels(if action.starts_group() && i > 0 { 1. } else { 0. }),
+                    bottom: Dimension::Pixels(0.),
+                })
+                .padding(BoxDimension {
+                    left: Dimension::Cells(0.7),
+                    right: Dimension::Cells(0.7),
+                    top: Dimension::Cells(0.32),
+                    bottom: Dimension::Cells(0.32),
+                })
+                .colors(ElementColors {
+                    border: BorderColor {
+                        left: row_bg,
+                        right: row_bg,
+                        top: rule,
+                        bottom: row_bg,
+                    },
+                    bg: row_bg.into(),
+                    text: text_color.mul_alpha(if selected { 1. } else { 0.9 }).into(),
+                })
+                .hover_colors(Some(ElementColors {
+                    border: BorderColor {
+                        left: item_hover,
+                        right: item_hover,
+                        top: rule,
+                        bottom: item_hover,
+                    },
+                    bg: item_hover.into(),
+                    text: text_color.into(),
+                })),
+            );
+        }
+        let card = Element::new(&font, ElementContent::Children(children))
+            .display(DisplayType::Block)
+            .padding(BoxDimension {
+                left: Dimension::Cells(0.25),
+                right: Dimension::Cells(0.25),
+                top: Dimension::Cells(0.3),
+                bottom: Dimension::Cells(0.3),
+            })
+            .border_corners(Some(rounded(Dimension::Cells(0.6))))
+            .colors(ElementColors {
+                border: BorderColor::new(menu_bg),
+                bg: menu_bg.into(),
+                text: fg.into(),
+            });
+
+        let win_w = self.dimensions.pixel_width as f32;
+        let win_h = self.dimensions.pixel_height as f32;
+        let mut computed = self.compute_element(
+            &LayoutContext {
+                height: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: win_h,
+                    pixel_cell: metrics.cell_size.height as f32,
+                },
+                width: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: win_w,
+                    pixel_cell: metrics.cell_size.width as f32,
+                },
+                bounds: euclid::rect(0., 0., win_w, win_h),
+                metrics: &metrics,
+                gl_state: self.render_state.as_ref().unwrap(),
+                zindex: 40,
+            },
+            &card,
+        )?;
+        let (w, h) = (computed.bounds.width(), computed.bounds.height());
+        let x = (menu.x + 2.).min(win_w - w - 6.).max(4.);
+        let y = (menu.y + 2.).min(win_h - h - 6.).max(4.);
+        // Hit-testing uses the resting place; only the drawing slides in.
+        computed.translate(euclid::vec2(x, y));
+        let mut items = computed.ui_items();
+        if t < 1. {
+            let lift = if motion { -5. * (1. - t) } else { 0. };
+            computed.translate(euclid::vec2(0., lift));
+            crate::termwindow::sideanim::fade(&mut computed, t);
+        }
+        let gl_state = self.render_state.as_ref().unwrap();
+        self.render_element(&computed, gl_state, None)?;
+        self.ui_items.append(&mut items);
+        Ok(t)
+    }
+
+    /// The card shown next to a row after the mouse rests on it: name,
+    /// description, folder and how long the tab has gone unused.
+    fn paint_side_tab_card(
+        &mut self,
+        tab_idx: usize,
+        row_y: f32,
+        row_h: f32,
+        t: f32,
+        motion: bool,
+    ) -> anyhow::Result<()> {
+        let Some(entry) = self.side_tabs.iter().find(|t| t.tab_idx == tab_idx).cloned() else {
+            return Ok(());
+        };
+        let font = self.fonts.title_font()?;
+        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
+        let area = self.side_list_area();
+        let fg: LinearRgba = self.config.window_frame.active_titlebar_fg.to_linear();
+        let base: LinearRgba = self.config.window_frame.active_titlebar_bg.to_linear();
+        let card_bg = LinearRgba::with_components(
+            base.0 + (1. - base.0) * 0.018,
+            base.1 + (1. - base.1) * 0.018,
+            base.2 + (1. - base.2) * 0.018,
+            1.,
+        );
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let used = self
+            .side_tab_last_used
+            .get(&entry.tab_id)
+            .copied()
+            .or(entry.saved_last_used);
+        let age = crate::tabbar::side_tab_age_text(entry.active, used, now);
+
+        let line = |text: String, color: LinearRgba, top: f32| {
+            Element::new(&font, ElementContent::Text(text))
+                .display(DisplayType::Block)
+                .margin(BoxDimension {
+                    left: Dimension::Cells(0.),
+                    right: Dimension::Cells(0.),
+                    top: Dimension::Cells(top),
+                    bottom: Dimension::Cells(0.),
+                })
+                .colors(ElementColors {
+                    border: BorderColor::default(),
+                    bg: LinearRgba::TRANSPARENT.into(),
+                    text: color.into(),
+                })
+        };
+        let wrap = 38;
+        let mut lines = vec![line(entry.plain_title.clone(), fg, 0.)];
+        for (i, part) in wrap_words(&entry.description, wrap).into_iter().take(4).enumerate() {
+            lines.push(line(part, fg.mul_alpha(0.82), if i == 0 { 0.35 } else { 0. }));
+        }
+        if let Some(folder) = &entry.folder {
+            let home = config::HOME_DIR.to_string_lossy().into_owned();
+            let shown = match folder.strip_prefix(&home) {
+                Some(rest) => format!("~{rest}"),
+                None => folder.clone(),
+            };
+            let shown: String = if shown.chars().count() > wrap + 4 {
+                let tail: String = shown.chars().rev().take(wrap + 1).collect::<Vec<_>>().into_iter().rev().collect();
+                format!("…{tail}")
+            } else {
+                shown
+            };
+            lines.push(line(format!("{FOLDER_GLYPH}  {shown}"), fg.mul_alpha(0.55), 0.5));
+        }
+        let age_color = if entry.active {
+            LinearRgba::with_components(0.25, 0.75, 0.45, 1.)
+        } else {
+            fg.mul_alpha(0.55)
+        };
+        lines.push(line(format!("\u{f017}  {age}"), age_color, 0.15));
+
+        let card = Element::new(&font, ElementContent::Children(lines))
+            .display(DisplayType::Block)
+            .padding(BoxDimension {
+                left: Dimension::Cells(0.9),
+                right: Dimension::Cells(0.9),
+                top: Dimension::Cells(0.6),
+                bottom: Dimension::Cells(0.6),
+            })
+            .border_corners(Some(rounded(Dimension::Cells(0.6))))
+            .colors(ElementColors {
+                border: BorderColor::new(card_bg),
+                bg: card_bg.into(),
+                text: fg.into(),
+            });
+
+        let win_w = self.dimensions.pixel_width as f32;
+        let win_h = self.dimensions.pixel_height as f32;
+        let x = area.max_x() + 6.;
+        let mut computed = self.compute_element(
+            &LayoutContext {
+                height: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: win_h,
+                    pixel_cell: metrics.cell_size.height as f32,
+                },
+                width: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: (win_w - x).max(1.),
+                    pixel_cell: metrics.cell_size.width as f32,
+                },
+                bounds: euclid::rect(0., 0., (win_w - x).max(1.), win_h),
+                metrics: &metrics,
+                gl_state: self.render_state.as_ref().unwrap(),
+                zindex: 30,
+            },
+            &card,
+        )?;
+        let card_h = computed.bounds.height();
+        // Line the card up with the row, but keep it inside the window.
+        let y = (row_y + row_h / 2. - card_h / 2.)
+            .min(win_h - card_h - 8.)
+            .max(area.min_y() + 4.);
+        // Slides in from the list it belongs to.
+        let slide = if motion { -6. * (1. - t) } else { 0. };
+        computed.translate(euclid::vec2(x + slide, y));
+        crate::termwindow::sideanim::fade(&mut computed, t);
+        let gl_state = self.render_state.as_ref().unwrap();
+        self.render_element(&computed, gl_state, None)?;
+        Ok(())
+    }
+}
+
+/// Splits text into lines of at most `width` characters, at spaces.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![];
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if !current.is_empty() && current.chars().count() + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_words;
+
+    #[test]
+    fn wraps_at_spaces() {
+        assert_eq!(wrap_words("bir iki üç dört", 7), vec!["bir iki", "üç dört"]);
+        assert!(wrap_words("   ", 10).is_empty());
+    }
+}

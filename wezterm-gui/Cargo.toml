@@ -125,3 +125,6 @@ windows = { workspace=true, features = [
 benchmarking.workspace = true
 env_logger.workspace = true
 k9.workspace = true
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+global-hotkey = "0.7"
