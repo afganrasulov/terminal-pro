@@ -2,6 +2,7 @@
 -- Gereksiz yük olmasın diye bellek 15 saniyede bir ölçülür.
 
 local wezterm = require 'wezterm'
+local L = require('ayarlar.dil').t
 local platform = require 'ayarlar.platform'
 local gorunum = require 'ayarlar.gorunum'
 
@@ -67,7 +68,7 @@ function M.uygula(config)
     if bellek then
       -- Az bellek kalınca dikkat çeker.
       local renk = bellek < 15 and '#f38ba8' or (bellek < 30 and '#fab387' or nil)
-      local metin = '󰍛 boş %' .. bellek
+      local metin = L('󰍛 boş %', '󰍛 free %') .. bellek
       if renk then
         table.insert(parcalar, wezterm.format { { Foreground = { Color = renk } }, { Text = metin } })
       else
@@ -90,9 +91,8 @@ function M.uygula(config)
         table.insert(metinler, wezterm.format { { Foreground = { Color = gorunum.durum_rengi or '#6c7086' } }, { Text = parca } })
       end
     end
-    -- Sağ uçta ayarlar dişlisine yer bırak (yalnız bu paketin sürümünde var).
-    -- Dişli ve − + simgeleri de durumun bir parçası gibi: aynı ayraçla başlar.
-    local son = require('ayarlar.sekmeler').yan_panel_var and (ayrac .. string.rep(' ', 7)) or '   '
+    -- Sağ uçtaki dişli ve − + için yeri uygulama kendisi ayırır.
+    local son = '   '
     window:set_right_status(table.concat(metinler, ayrac) .. son)
   end)
 end

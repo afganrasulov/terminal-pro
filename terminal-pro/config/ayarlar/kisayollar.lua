@@ -2,6 +2,7 @@
 -- iTerm2'den gelenler için aynı alışkanlıklar korunur: ⌘T, ⌘D, ⌘K, ⌘1…9.
 
 local wezterm = require 'wezterm'
+local L = require('ayarlar.dil').t
 local act = wezterm.action
 local platform = require 'ayarlar.platform'
 
@@ -11,21 +12,21 @@ local A, AS = platform.ana, platform.ana_shift
 
 -- Kopya kâğıdında (⌘/ ) görünen liste. Yeni kısayol eklersen buraya da yaz.
 M.liste = {
-  { 'Ayarlar (her şey burada)', ',' },
+  { L('Ayarlar (her şey burada)', 'Settings (everything is here)'), ',' },
   { 'Sekme ara', 'P' },
-  { 'Tüm komutlar', '⇧P' },
-  { 'Sekmeyi düzenle (başlık + açıklama)', '⇧R' },
+  { L('Tüm komutlar', 'All commands'), '⇧P' },
+  { L('Sekmeyi düzenle (başlık + açıklama)', 'Edit tab (title + description)'), '⇧R' },
   { 'Yeni sekme / kapat', 'T / W' },
-  { 'Kapatılan sekmeyi geri aç', '⇧T' },
-  { 'Kapatılan sekmeler (geçmiş)', 'Y' },
-  { 'Yan yana böl / alta böl', 'D / ⇧D' },
-  { 'Paneller arası geç', '⌥ + oklar' },
-  { 'Paneli büyüt / geri al', '⇧Enter' },
-  { 'Ekranı temizle', 'K' },
+  { L('Kapatılan sekmeyi geri aç', 'Reopen closed tab'), '⇧T' },
+  { L('Kapatılan sekmeler (geçmiş)', 'Closed tabs (history)'), 'Y' },
+  { L('Yan yana böl / alta böl', 'Split right / split down'), 'D / ⇧D' },
+  { L('Paneller arası geç', 'Move between panes'), L('⌥ + oklar', '⌥ + arrows') },
+  { L('Paneli büyüt / geri al', 'Zoom pane / restore'), '⇧Enter' },
+  { L('Ekranı temizle', 'Clear screen'), 'K' },
   { 'Metinde ara', 'F' },
-  { 'Hızlı seç (yol, link, hash)', '⇧Boşluk' },
-  { 'Çalışma alanları', '⇧S' },
-  { 'Sekmeyi sola / sağa taşı', '⇧← / ⇧→' },
+  { L('Hızlı seç (yol, link, hash)', 'Quick select (path, link, hash)'), L('⇧Boşluk', '⇧Space') },
+  { L('Çalışma alanları', 'Workspaces'), '⇧S' },
+  { L('Sekmeyi sola / sağa taşı', 'Move tab left / right'), '⇧← / ⇧→' },
   { 'Bu liste', '/' },
 }
 
@@ -37,7 +38,7 @@ local function kopya_kagidi(window, pane)
     table.insert(secenekler, { label = string.format('%-30s %s', k[1], kisayol) })
   end
   window:perform_action(act.InputSelector {
-    title = 'Kısayollar',
+    title = L('Kısayollar', 'Shortcuts'),
     choices = secenekler,
     fuzzy = true,
     action = wezterm.action_callback(function() end),
@@ -49,7 +50,7 @@ function M.uygula(config)
     -- Sekme ara: yazmaya başla, eşleşen sekmeye Enter ile git.
     { key = 'p', mods = A, action = require('ayarlar.sekmeler').yan_panel_var
       and act.ActivateSideTabSearch
-      or act.ShowLauncherArgs { flags = 'FUZZY|TABS', title = 'Sekme ara' } },
+      or act.ShowLauncherArgs { flags = 'FUZZY|TABS', title = L('Sekme ara', 'Search tabs') } },
     { key = 'p', mods = AS, action = act.ActivateCommandPalette },
     { key = '/', mods = A, action = wezterm.action_callback(kopya_kagidi) },
     -- Ayarlar paneli (sağ üstteki dişli). Mac'te her uygulamadaki gibi ⌘,
@@ -100,7 +101,7 @@ function M.uygula(config)
     { key = 'Space', mods = AS, action = act.QuickSelect },
 
     -- Çalışma alanları: projeleri ayrı sekme gruplarında tut.
-    { key = 's', mods = AS, action = act.ShowLauncherArgs { flags = 'FUZZY|WORKSPACES', title = 'Çalışma alanı' } },
+    { key = 's', mods = AS, action = act.ShowLauncherArgs { flags = 'FUZZY|WORKSPACES', title = L('Çalışma alanı', 'Workspace') } },
 
     -- Claude Code: Shift+Enter yeni satır (göndermeden).
     { key = 'Enter', mods = 'SHIFT', action = act.SendString '\x1b\r' },

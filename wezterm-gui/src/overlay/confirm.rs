@@ -70,7 +70,7 @@ fn run_confirmation_impl(message: &str, term: &mut TermWizTerminal) -> anyhow::R
         if active == ActiveButton::Yes {
             changes.push(AttributeChange::Reverse(true).into());
         }
-        changes.push(" [E]vet ".into());
+        changes.push(crate::i18n::t(" [E]vet ", " [Y]es ").into());
         if active == ActiveButton::Yes {
             changes.push(AttributeChange::Reverse(false).into());
         }
@@ -80,7 +80,7 @@ fn run_confirmation_impl(message: &str, term: &mut TermWizTerminal) -> anyhow::R
         if active == ActiveButton::No {
             changes.push(AttributeChange::Reverse(true).into());
         }
-        changes.push(" [H]ayır ".into());
+        changes.push(crate::i18n::t(" [H]ayır ", " [N]o ").into());
         if active == ActiveButton::No {
             changes.push(AttributeChange::Reverse(false).into());
         }

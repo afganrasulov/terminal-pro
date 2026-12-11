@@ -48,6 +48,17 @@ function M.uygula(config)
     config.claude_auto_park = oturum.park_acik
   end)
 
+  -- Arayüz dili ve yapay zekâ araçlarının cevap dili.
+  local dil = t.dil == 'en' and 'en' or 'tr'
+  pcall(function() config.ui_language = dil end)
+  require('ayarlar.yapay_zeka').uygula(dil)
+
+  -- Yeni sekmelerin rengi: renk kartındaki "Yeni sekmelerde bu renk" ile değişir.
+  pcall(function()
+    config.side_tab_bar_default_color = t.sekme_varsayilan_renk or sekmeler.varsayilan_renk
+    config.side_tab_bar_default_fill = (t.sekme_varsayilan_doluluk or sekmeler.varsayilan_doluluk) / 100
+  end)
+
   local tema = require 'ayarlar.tema'
   tema.uygula(config, t.tema)
   tema.olaylar()
@@ -58,6 +69,20 @@ function M.uygula(config)
   end)
   wezterm.on('settings-toggle-animations', function()
     M.cevir('animasyon', sekmeler_m.animasyon)
+  end)
+  wezterm.on('settings-language', function()
+    local t2 = M.oku()
+    t2.dil = t2.dil == 'en' and 'tr' or 'en'
+    M.yaz(t2)
+  end)
+  wezterm.on('side-tab-default-color', function(_, pane)
+    local d = pane and pane:get_user_vars() or {}
+    local renk = d.sekme_renk
+    if not (renk and renk:match('^#%x%x%x%x%x%x$')) then return end
+    local t2 = M.oku()
+    t2.sekme_varsayilan_renk = renk
+    t2.sekme_varsayilan_doluluk = tonumber(d.sekme_renk_doluluk) or sekmeler_m.varsayilan_doluluk
+    M.yaz(t2)
   end)
   wezterm.on('settings-toggle-auto-park', function()
     M.cevir('park_acik', oturum_m.park_acik)

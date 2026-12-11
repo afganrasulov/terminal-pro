@@ -507,6 +507,44 @@ pub struct Config {
     #[dynamic(default = "default_true")]
     pub side_tab_bar_animations: bool,
 
+    /// Color of the line between the side tab list and the terminal. When
+    /// set, the line also runs along the top of the terminal area.
+    #[dynamic(default)]
+    pub side_tab_bar_divider_color: Option<RgbaColor>,
+
+    /// Strength (0 to 1) of the soft shadow the terminal area casts onto the
+    /// side tab list, left of the divider. 0 draws no shadow.
+    #[dynamic(default)]
+    pub side_tab_bar_shadow: f32,
+
+    /// Color of the terminal glyph before tab titles; the cursor color when unset.
+    #[dynamic(default)]
+    pub side_tab_bar_icon_color: Option<RgbaColor>,
+
+    /// Interface language: "tr" (default) or "en".
+    #[dynamic(default)]
+    pub ui_language: Option<String>,
+
+    /// Hides the side tab list (the button at the top or `side-tab-toggle`
+    /// sets this for one window); the width setting is kept for showing it again.
+    #[dynamic(default)]
+    pub side_tab_bar_collapsed: bool,
+
+    /// Color of tabs that were given none (new tabs); none when unset.
+    #[dynamic(default)]
+    pub side_tab_bar_default_color: Option<RgbaColor>,
+
+    /// How strongly that default color paints a row, 0 to 1.
+    #[dynamic(default)]
+    pub side_tab_bar_default_fill: Option<f32>,
+
+    /// Opacity of the terminal area itself, when it should differ from
+    /// `window_background_opacity`: with a translucent window this keeps the
+    /// terminal solid while the side tab list shows the blurred desktop
+    /// (macOS sidebar style).
+    #[dynamic(default)]
+    pub side_tab_bar_content_opacity: Option<f32>,
+
     /// Shown in the settings panel: whether idle Claude sessions are parked
     /// automatically (the parking itself lives in the Lua configuration).
     #[dynamic(default = "default_true")]

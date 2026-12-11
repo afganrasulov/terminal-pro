@@ -1,8 +1,7 @@
 //! Drawing of the gear button (top right) and the settings panel.
 
 use crate::termwindow::box_model::*;
-use crate::termwindow::render::corners::*;
-use crate::termwindow::settings::{SettingAction, SettingsPanel, Toggle, SECTIONS};
+use crate::termwindow::settings::{tx, SettingAction, SettingsPanel, Toggle, SECTIONS};
 use crate::termwindow::sideanim;
 use crate::termwindow::UIItemType;
 use crate::utilsprites::RenderMetrics;
@@ -16,30 +15,6 @@ const PLUS: &str = "\u{f0415}";
 const NAV_W: f32 = 21.;
 const CONTENT_W: f32 = 44.;
 
-fn rounded(radius: Dimension) -> Corners {
-    Corners {
-        top_left: SizedPoly {
-            width: radius,
-            height: radius,
-            poly: TOP_LEFT_ROUNDED_CORNER,
-        },
-        top_right: SizedPoly {
-            width: radius,
-            height: radius,
-            poly: TOP_RIGHT_ROUNDED_CORNER,
-        },
-        bottom_left: SizedPoly {
-            width: radius,
-            height: radius,
-            poly: BOTTOM_LEFT_ROUNDED_CORNER,
-        },
-        bottom_right: SizedPoly {
-            width: radius,
-            height: radius,
-            poly: BOTTOM_RIGHT_ROUNDED_CORNER,
-        },
-    }
-}
 
 fn cells(l: f32, r: f32, t: f32, b: f32) -> BoxDimension {
     BoxDimension {
@@ -177,7 +152,9 @@ impl crate::TermWindow {
 
     /// The gear at the top right of the title/tab bar, then the panel.
     pub fn paint_settings(&mut self) -> anyhow::Result<()> {
-        if !self.side_tab_bar_enabled() {
+        // The gear stays when the tab list is hidden, so settings are always at hand.
+        if !self.side_panel_configured() {
+            self.top_button_items.retain(|i| i.item_type == UIItemType::SideTabToggle);
             return Ok(());
         }
         if self.show_tab_bar && !self.config.tab_bar_at_bottom {
@@ -210,6 +187,7 @@ impl crate::TermWindow {
         ];
         let cell_w = metrics.cell_size.width as f32;
         let mut right = win_w - border.right.get() as f32 - cell_w * 0.6;
+        self.top_button_items.retain(|i| i.item_type == UIItemType::SideTabToggle);
         for (glyph, item, on) in icons {
             let el = Element::new(&font, ElementContent::Text(glyph.to_string()))
                 .item_type(item)
@@ -225,10 +203,10 @@ impl crate::TermWindow {
             right = x;
             let y = border.top.get() as f32 + ((bar_h - h) / 2.).max(0.);
             computed.translate(euclid::vec2(x, y));
-            let mut items = computed.ui_items();
+            let items = computed.ui_items();
             let gl_state = self.render_state.as_ref().unwrap();
             self.render_element(&computed, gl_state, None)?;
-            self.ui_items.append(&mut items);
+            self.top_button_items.extend(items);
         }
         Ok(())
     }
@@ -272,7 +250,7 @@ impl crate::TermWindow {
 
         // Left: topics.
         let section = panel.section();
-        let mut nav = vec![Element::new(&font, ElementContent::Text("Ayarlar".to_string()))
+        let mut nav = vec![Element::new(&font, ElementContent::Text(crate::i18n::t("Ayarlar", "Settings").to_string()))
             .display(DisplayType::Block)
             .padding(cells(0.7, 0.7, 0.2, 0.7))
             .colors(plain(LinearRgba::TRANSPARENT, fg))];
@@ -280,13 +258,12 @@ impl crate::TermWindow {
             let active = i == section;
             let bg = if active { nav_on } else { LinearRgba::TRANSPARENT };
             nav.push(
-                Element::new(&font, ElementContent::Text(format!("{}   {}", s.glyph, s.title)))
+                Element::new(&font, ElementContent::Text(format!("{}   {}", s.glyph, tx(s.title))))
                     .display(DisplayType::Block)
                     .item_type(UIItemType::SettingsSection(i))
                     .min_width(Some(Dimension::Cells(NAV_W - 1.)))
                     .margin(cells(0., 0., 0., 0.15))
                     .padding(cells(0.7, 0.7, 0.5, 0.5))
-                    .border_corners(Some(rounded(Dimension::Cells(0.45))))
                     .colors(plain(bg, if active { fg } else { mix(panel_bg, fg, 0.72) }))
                     .hover_colors(Some(plain(if active { nav_on } else { row_hover }, fg))),
             );
@@ -300,11 +277,11 @@ impl crate::TermWindow {
         // Right: what can be done in that topic.
         let s = &SECTIONS[section];
         let mut rows = vec![
-            Element::new(&font, ElementContent::Text(s.title.to_string()))
+            Element::new(&font, ElementContent::Text(tx(s.title).to_string()))
                 .display(DisplayType::Block)
                 .padding(cells(0.7, 0.7, 0.2, 0.))
                 .colors(plain(LinearRgba::TRANSPARENT, fg)),
-            Element::new(&font, ElementContent::Text(s.hint.to_string()))
+            Element::new(&font, ElementContent::Text(tx(s.hint).to_string()))
                 .display(DisplayType::Block)
                 .padding(cells(0.7, 0.7, 0.15, 0.7))
                 .colors(plain(LinearRgba::TRANSPARENT, dim)),
@@ -316,29 +293,39 @@ impl crate::TermWindow {
                 Some(toggle) => {
                     let on = self.setting_on(toggle);
                     let (cbg, ctext, label) = if on {
-                        (on_color, LinearRgba::with_components(1., 1., 1., 1.), "Açık")
+                        (on_color, LinearRgba::with_components(1., 1., 1., 1.), crate::i18n::t("Açık", "On"))
                     } else {
-                        (chip_bg, dim, "Kapalı")
+                        (chip_bg, dim, crate::i18n::t("Kapalı", "Off"))
                     };
                     Some(
                         Element::new(&font, ElementContent::Text(label.to_string()))
                             .float(Float::Right)
                             .padding(cells(0.7, 0.7, 0.05, 0.05))
-                            .border_corners(Some(rounded(Dimension::Cells(0.6))))
                             .colors(plain(cbg, ctext)),
                     )
                 }
+                // The language row shows the language in use.
+                None if r.action == SettingAction::Language => Some(
+                    Element::new(
+                        &font,
+                        ElementContent::Text(
+                            if crate::i18n::english() { "English" } else { "Türkçe" }.to_string(),
+                        ),
+                    )
+                    .float(Float::Right)
+                    .padding(cells(0.7, 0.7, 0.05, 0.05))
+                    .colors(plain(chip_bg, fg)),
+                ),
                 None if !r.shortcut().is_empty() => Some(
                     Element::new(&font, ElementContent::Text(r.shortcut().to_string()))
                         .float(Float::Right)
                         .padding(cells(0.5, 0.5, 0.05, 0.05))
-                        .border_corners(Some(rounded(Dimension::Cells(0.35))))
                         .colors(plain(chip_bg, mix(chip_bg, fg, 0.7))),
                 ),
                 None => None,
             };
             let mut parts = vec![
-                Element::new(&font, ElementContent::Text(format!("{}   {}", r.glyph, r.label)))
+                Element::new(&font, ElementContent::Text(format!("{}   {}", r.glyph, tx(r.label))))
                     .colors(plain(LinearRgba::TRANSPARENT, fg)),
             ];
             parts.extend(chip);
@@ -350,7 +337,6 @@ impl crate::TermWindow {
                     .max_width(Some(Dimension::Cells(CONTENT_W - 1.)))
                     .margin(cells(0., 0., 0., 0.15))
                     .padding(cells(0.7, 0.7, 0.5, 0.5))
-                    .border_corners(Some(rounded(Dimension::Cells(0.45))))
                     .colors(plain(bg, fg))
                     .hover_colors(Some(plain(row_hover, fg))),
             );
@@ -381,7 +367,6 @@ impl crate::TermWindow {
                 top: Dimension::Pixels(0.),
                 bottom: Dimension::Pixels(0.),
             })
-            .border_corners(Some(rounded(Dimension::Cells(0.9))))
             .colors(plain(panel_bg, fg));
         let mut card = self.compute_element(&self.settings_context(&metrics, win_w, win_h, 40), &card)?;
         let line = Element::new(&font, ElementContent::Children(vec![]))

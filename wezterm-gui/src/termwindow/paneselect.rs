@@ -1,9 +1,5 @@
 use crate::termwindow::box_model::*;
 use crate::termwindow::modal::Modal;
-use crate::termwindow::render::corners::{
-    BOTTOM_LEFT_ROUNDED_CORNER, BOTTOM_RIGHT_ROUNDED_CORNER, TOP_LEFT_ROUNDED_CORNER,
-    TOP_RIGHT_ROUNDED_CORNER,
-};
 use crate::termwindow::DimensionContext;
 use crate::utilsprites::RenderMetrics;
 use crate::TermWindow;
@@ -95,29 +91,7 @@ impl PaneSelector {
                     top: Dimension::Cells(0.),
                     bottom: Dimension::Cells(0.),
                 })
-                .border(BoxDimension::new(Dimension::Pixels(1.)))
-                .border_corners(Some(Corners {
-                    top_left: SizedPoly {
-                        width: Dimension::Cells(0.25),
-                        height: Dimension::Cells(0.25),
-                        poly: TOP_LEFT_ROUNDED_CORNER,
-                    },
-                    top_right: SizedPoly {
-                        width: Dimension::Cells(0.25),
-                        height: Dimension::Cells(0.25),
-                        poly: TOP_RIGHT_ROUNDED_CORNER,
-                    },
-                    bottom_left: SizedPoly {
-                        width: Dimension::Cells(0.25),
-                        height: Dimension::Cells(0.25),
-                        poly: BOTTOM_LEFT_ROUNDED_CORNER,
-                    },
-                    bottom_right: SizedPoly {
-                        width: Dimension::Cells(0.25),
-                        height: Dimension::Cells(0.25),
-                        poly: BOTTOM_RIGHT_ROUNDED_CORNER,
-                    },
-                }));
+                .border(BoxDimension::new(Dimension::Pixels(1.)));
 
             let dimensions = term_window.dimensions;
             let pane_dims = pos.pane.get_dimensions();

@@ -82,6 +82,8 @@ pub mod settings;
 pub mod sideanim;
 pub mod sideedit;
 pub mod sidemenu;
+pub mod sideicon;
+pub mod sidecolor;
 pub mod sidesearch;
 mod prevcursor;
 pub mod render;
@@ -187,6 +189,12 @@ pub enum UIItemType {
     SideTabFolder(usize),
     /// An item of the side tab right-click menu (its index in the menu).
     SideTabMenuItem(usize),
+    /// A choice in the quick icon picker (its index, see `sideicon::choice`).
+    SideTabIconChoice(usize),
+    /// A choice in the color card (its index, see `sidecolor::choice`).
+    SideTabColorChoice(usize),
+    /// The button at the top that hides or shows the side tab list.
+    SideTabToggle,
     /// The gear at the top right.
     SettingsButton,
     /// A topic on the left of the settings panel.
@@ -440,6 +448,8 @@ pub struct TermWindow {
     side_tab_scroll: usize,
     /// When each tab was last in front (unix seconds), for the side list.
     side_tab_last_used: HashMap<TabId, u64>,
+    /// Working / done state of each tab (see `tabbar::next_tab_work`).
+    side_tab_work: HashMap<TabId, crate::tabbar::TabWork>,
     /// The side list row under the mouse and since when (for the hover card).
     side_tab_hover: Option<(usize, Instant)>,
     /// The last click on a side tab row, to recognise a double click.
@@ -452,6 +462,11 @@ pub struct TermWindow {
     pub right_status: String,
     pub left_status: String,
     last_ui_item: Option<UIItem>,
+    /// The buttons in the top bar (gear, − +, list toggle) as last drawn. Kept
+    /// apart from `ui_items` so a click right after a redraw that has not
+    /// finished still reaches them instead of the bar behind (where a double
+    /// click zooms the window).
+    top_button_items: Vec<UIItem>,
     /// Tracks whether the current mouse-down event is part of click-focus.
     /// If so, we ignore mouse events until released
     is_click_to_focus_window: bool,
@@ -846,6 +861,7 @@ impl TermWindow {
             ui_items: vec![],
             dragging: None,
             last_ui_item: None,
+            top_button_items: vec![],
             is_click_to_focus_window: false,
             key_table_state: KeyTableState::default(),
             modal: RefCell::new(None),
@@ -853,6 +869,7 @@ impl TermWindow {
             side_tab_bar: None,
             side_tab_scroll: 0,
             side_tab_last_used: HashMap::new(),
+            side_tab_work: HashMap::new(),
             side_tab_hover: None,
             side_tab_last_click: None,
             side_tab_drag: None,
@@ -2086,6 +2103,17 @@ impl TermWindow {
             if self.config.side_tab_bar_recent_first {
                 crate::tabbar::side_tab_sort_recent(&mut side_tabs, &self.side_tab_last_used);
             }
+            let window_active = self.focused.is_some();
+            let mut work = HashMap::new();
+            for entry in side_tabs.iter_mut() {
+                let prev = self.side_tab_work.get(&entry.tab_id).copied().unwrap_or_default();
+                entry.work =
+                    crate::tabbar::next_tab_work(prev, entry.busy, entry.active && window_active);
+                if entry.work != crate::tabbar::TabWork::Idle {
+                    work.insert(entry.tab_id, entry.work);
+                }
+            }
+            self.side_tab_work = work;
             if side_tabs != self.side_tabs {
                 self.side_tabs = side_tabs;
                 self.invalidate_side_tab_bar();

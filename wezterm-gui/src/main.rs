@@ -42,6 +42,7 @@ mod frontend;
 #[cfg(any(target_os = "macos", windows))]
 mod global_hotkey;
 mod glyphcache;
+mod i18n;
 mod inputmap;
 mod overlay;
 mod quad;

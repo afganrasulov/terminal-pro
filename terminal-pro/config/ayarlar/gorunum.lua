@@ -20,8 +20,14 @@ function M.cubuk_renkleri(config, tema, koyu)
   local zemin = tema.background or '#1e1e2e'
   local yazi = tema.foreground or '#cdd6f4'
   config.window_frame = {
-    font = wezterm.font { family = 'JetBrains Mono', weight = 'DemiBold' },
-    font_size = 13,
+    -- Sekme listesi düz yazı tipiyle: Mac'te SF Pro / Helvetica Neue, Windows'ta Segoe UI.
+    font = wezterm.font_with_fallback {
+      { family = 'SF Pro Text', weight = 'Medium' },
+      { family = 'Helvetica Neue', weight = 'Medium' },
+      { family = 'Segoe UI', weight = 'DemiBold' },
+      'Symbols Nerd Font Mono',
+    },
+    font_size = 13.5,
     active_titlebar_bg = zemin,
     inactive_titlebar_bg = zemin,
   }

@@ -10,6 +10,7 @@
 --     devam komutu yazılır. Bellek azalınca daha kısa sürede boşta kalanlar da park edilir.
 
 local wezterm = require 'wezterm'
+local L = require('ayarlar.dil').t
 local mux = wezterm.mux
 local platform = require 'ayarlar.platform'
 
@@ -74,8 +75,8 @@ local function cwd_yolu(pane)
   return (tostring(cwd):gsub('^file://[^/]*', ''))
 end
 
--- Sekmenin adını, rengini, ikonunu, açıklamasını ve son kullanımını geri koyar.
-local DEGISKENLER = { 'sekme', 'sekme_renk', 'sekme_ikon', 'sekme_aciklama', 'sekme_son' }
+-- Sekmenin adını, rengini (ve doluluğunu), ikonunu, açıklamasını ve son kullanımını geri koyar.
+local DEGISKENLER = { 'sekme', 'sekme_renk', 'sekme_renk_doluluk', 'sekme_ikon', 'sekme_aciklama', 'sekme_son' }
 local function degiskenleri_koy(pane, kayit)
   -- Eski kayıt biçimi (ad / renk).
   kayit.sekme = kayit.sekme or (kayit.ad ~= kayit.sekme_basligi and kayit.ad or nil)
@@ -144,6 +145,7 @@ local function durum_al(claude_tara)
         sekme_basligi = sekme:get_title() ~= '' and sekme:get_title() or nil,
         sekme = degisken.sekme,
         sekme_renk = degisken.sekme_renk,
+        sekme_renk_doluluk = degisken.sekme_renk_doluluk,
         sekme_ikon = degisken.sekme_ikon,
         sekme_aciklama = degisken.sekme_aciklama,
         sekme_son = son,
@@ -214,11 +216,11 @@ end
 function M.elle_park(window, pane)
   local k = claude_oturumu(pane)
   if not k then
-    window:toast_notification('Terminal Pro', 'Bu sekmede çalışan Claude yok.', nil, 3000)
+    window:toast_notification('Terminal Pro', L('Bu sekmede çalışan Claude yok.', 'No Claude is running in this tab.'), nil, 3000)
     return
   end
   if k.status ~= 'idle' then
-    window:toast_notification('Terminal Pro', 'Claude şu an çalışıyor; işi bitince park edebilirsin.', nil, 4000)
+    window:toast_notification('Terminal Pro', L('Claude şu an çalışıyor; işi bitince park edebilirsin.', 'Claude is working; you can park it when it is done.'), nil, 4000)
     return
   end
   park_et(pane, k.sessionId)
@@ -259,11 +261,11 @@ end
 
 local function once(zaman)
   local fark = os.time() - (zaman or os.time())
-  if fark < 60 then return 'az önce' end
-  if fark < 3600 then return math.floor(fark / 60) .. ' dk önce' end
-  if fark < 86400 then return math.floor(fark / 3600) .. ' saat önce' end
+  if fark < 60 then return L('az önce', 'just now') end
+  if fark < 3600 then return math.floor(fark / 60) .. L(' dk önce', ' min ago') end
+  if fark < 86400 then return math.floor(fark / 3600) .. L(' saat önce', ' h ago') end
   local gun = math.floor(fark / 86400)
-  return gun == 1 and 'dün' or (gun .. ' gün önce')
+  return gun == 1 and L('dün', 'yesterday') or (gun .. L(' gün önce', ' days ago'))
 end
 
 local function kisa_yol(yol)
@@ -287,7 +289,7 @@ function M.geri_al(window, _)
   local liste = gecmis_oku()
   local k = table.remove(liste)
   if not k then
-    window:toast_notification('Terminal Pro', 'Geri açılacak sekme yok', nil, 2000)
+    window:toast_notification('Terminal Pro', L('Geri açılacak sekme yok', 'No tab to reopen'), nil, 2000)
     return
   end
   gecmis_yaz(liste)
@@ -298,7 +300,7 @@ end
 function M.gecmis(window, pane)
   local liste = gecmis_oku()
   if #liste == 0 then
-    window:toast_notification('Terminal Pro', 'Henüz kapatılan sekme yok', nil, 2500)
+    window:toast_notification('Terminal Pro', L('Henüz kapatılan sekme yok', 'No closed tabs yet'), nil, 2500)
     return
   end
   local gorunum = require 'ayarlar.gorunum'
@@ -308,7 +310,7 @@ function M.gecmis(window, pane)
     local k = liste[i]
     local ikon = (k.sekme_ikon and k.sekme_ikon ~= '') and (k.sekme_ikon .. '  ') or ''
     local ek = { once(k.zaman), kisa_yol(k.cwd) }
-    if k.claude then table.insert(ek, 1, '󰚩 Claude konuşması') end
+    if k.claude then table.insert(ek, 1, L('󰚩 Claude konuşması', '󰚩 Claude conversation')) end
     table.insert(secenekler, {
       id = tostring(i),
       label = wezterm.format {
@@ -319,11 +321,11 @@ function M.gecmis(window, pane)
     })
   end
   table.insert(secenekler, { id = 'temizle', label = wezterm.format {
-    { Foreground = { Color = soluk } }, { Text = '✕  Geçmişi temizle' } } })
+    { Foreground = { Color = soluk } }, { Text = L('✕  Geçmişi temizle', '✕  Clear history') } } })
   window:perform_action(wezterm.action.InputSelector {
-    title = 'Kapatılan sekmeler',
-    description = 'Seç, kaldığın yerden açılsın. Yazarak ara · Esc kapat',
-    fuzzy_description = 'Ara: ',
+    title = L('Kapatılan sekmeler', 'Closed tabs'),
+    description = L('Seç, kaldığın yerden açılsın. Yazarak ara · Esc kapat', 'Pick one to continue where you left off. Type to search · Esc to close'),
+    fuzzy_description = L('Ara: ', 'Search: '),
     choices = secenekler,
     fuzzy = false,
     action = wezterm.action_callback(function(w, _, id)

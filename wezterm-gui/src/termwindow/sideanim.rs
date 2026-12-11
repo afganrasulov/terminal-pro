@@ -29,6 +29,8 @@ pub struct SideTabAnim {
     pub card_gone: Option<Instant>,
     /// When the open menu appeared.
     pub menu: Option<Instant>,
+    /// Start of the clock for the working sweep (shared, so rows move together).
+    pub work: Option<Instant>,
     /// When the settings panel appeared.
     pub settings: Option<Instant>,
 }

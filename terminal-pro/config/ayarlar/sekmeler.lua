@@ -7,6 +7,7 @@
 --   3. Yalnız kabuk açıksa bulunduğun klasörün adı.
 
 local wezterm = require 'wezterm'
+local L = require('ayarlar.dil').t
 
 local M = {}
 
@@ -15,7 +16,7 @@ M.numara_goster = true
 
 -- Sol sekme paneli (yalnız bu paketin WezTerm sürümünde; resmî sürümde sekmeler üstte kalır).
 M.yan_panel_genislik = '260pt'
-M.arama_yazisi = 'Sekme ara   ⌘P'
+M.arama_yazisi = L('Sekme ara', 'Search tabs') .. (require('ayarlar.platform').windows and '   Ctrl+Shift+P' or '   ⌘P')
 
 -- true: en son kullandığın sekme kendiliğinden en üste çıkar (sürükle-bırak kapanır).
 M.son_kullanilan_ustte = false
@@ -90,6 +91,11 @@ function M.sekme_adi(tab)
   return baslik
 end
 
+-- Renk verilmemiş (yeni) sekmelerin rengi ve doluluğu (yüzde). Renk kartındaki
+-- "Yeni sekmelerde bu renk" bunu ~/.wezterm-tercihler.json'a kaydeder.
+M.varsayilan_renk = '#788296'
+M.varsayilan_doluluk = 10
+
 -- Sol paneli açar. Sürüm desteklemiyorsa hiçbir şey yapmaz ve false döner.
 function M.yan_paneli_ac(config, genislik)
   local ok = pcall(function()
@@ -129,11 +135,13 @@ function M.uygula(config)
     end
     local sira = M.numara_goster and (tostring(tab.tab_index + 1) .. '  ') or ''
     local ikon = (tab.active_pane.user_vars or {}).sekme_ikon
-    ikon = (ikon and ikon ~= '') and (ikon .. '  ') or ''
+    -- Sol panel ikonu kendi sütununda çizer; yazıya yalnız üst çubukta eklenir.
+    ikon = (ikon and ikon ~= '' and not M.yan_panel_var) and (ikon .. '  ') or ''
     local metin = wezterm.truncate_right(' ' .. sira .. isaret .. ikon .. ad .. ' ', max_width)
     -- Kabukta `sekme <ad>` ile verilen renk (iTerm2'deki sekme rengi gibi).
     local renk = (tab.active_pane.user_vars or {}).sekme_renk
-    if renk and renk:match('^#%x%x%x%x%x%x$') then
+    -- Sol panel rengi kendisi çizer (doluluğuyla birlikte); yalnız üst çubukta boyanır.
+    if renk and renk:match('^#%x%x%x%x%x%x$') and not M.yan_panel_var then
       local zemin = wezterm.color.parse(renk)
       if not tab.is_active then zemin = zemin:darken(0.35) end
       return { { Background = { Color = tostring(zemin) } }, { Foreground = { Color = '#ffffff' } }, { Text = metin } }

@@ -2348,6 +2348,15 @@ impl WindowView {
         NO
     }
 
+    // The view is not opaque, so AppKit would treat its top strip as title bar:
+    // a double click there zooms the window even over buttons drawn in that
+    // strip (the font size − + in the top bar). The GUI moves and zooms the
+    // window itself from the empty parts of its top bar, so AppKit is told
+    // not to.
+    extern "C" fn mouse_down_can_move_window(_this: &Object, _sel: Sel) -> BOOL {
+        NO
+    }
+
     // Don't use Cocoa native window tabbing
     extern "C" fn allow_automatic_tabbing(_this: &Object, _sel: Sel) -> BOOL {
         NO
@@ -3328,6 +3337,11 @@ impl WindowView {
             cls.add_method(
                 sel!(isOpaque),
                 Self::is_opaque as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+
+            cls.add_method(
+                sel!(mouseDownCanMoveWindow),
+                Self::mouse_down_can_move_window as extern "C" fn(&Object, Sel) -> BOOL,
             );
 
             cls.add_method(

@@ -30,10 +30,10 @@ impl super::TermWindow {
     fn resolve_ui_item(&self, event: &MouseEvent) -> Option<UIItem> {
         let x = event.coords.x;
         let y = event.coords.y;
-        self.ui_items
+        self.top_button_items
             .iter()
-            .rev()
             .find(|item| item.hit_test(x, y))
+            .or_else(|| self.ui_items.iter().rev().find(|item| item.hit_test(x, y)))
             .cloned()
     }
 
@@ -49,7 +49,14 @@ impl super::TermWindow {
             | UIItemType::Split(_)
             | UIItemType::SideTabSearch
             | UIItemType::SideTabBar => {}
-            UIItemType::SideTabMenuItem(_) => {}
+            UIItemType::SideTabMenuItem(_)
+            | UIItemType::SideTabIconChoice(_)
+            | UIItemType::SideTabColorChoice(_) => {}
+            UIItemType::SideTabToggle => {
+                if let Some(window) = self.window.as_ref() {
+                    window.invalidate();
+                }
+            }
             UIItemType::SettingsButton
             | UIItemType::SettingsSection(_)
             | UIItemType::SettingsItem(_)
@@ -74,7 +81,14 @@ impl super::TermWindow {
             | UIItemType::Split(_)
             | UIItemType::SideTabSearch
             | UIItemType::SideTabBar => {}
-            UIItemType::SideTabMenuItem(_) => {}
+            UIItemType::SideTabMenuItem(_)
+            | UIItemType::SideTabIconChoice(_)
+            | UIItemType::SideTabColorChoice(_) => {}
+            UIItemType::SideTabToggle => {
+                if let Some(window) = self.window.as_ref() {
+                    window.invalidate();
+                }
+            }
             UIItemType::SettingsButton
             | UIItemType::SettingsSection(_)
             | UIItemType::SettingsItem(_)
@@ -83,7 +97,10 @@ impl super::TermWindow {
             | UIItemType::FontSmaller
             | UIItemType::SideTabEditField(_) => {}
             UIItemType::SideTab(idx) | UIItemType::SideTabFolder(idx) => {
-                if self.side_tab_menu().is_none() {
+                if self.side_tab_menu().is_none()
+                    && self.side_tab_icon_picker().is_none()
+                    && self.side_tab_color_picker().is_none()
+                {
                     self.side_tab_hover_start(idx);
                 }
             }
@@ -252,12 +269,18 @@ impl super::TermWindow {
             None
         };
 
-        // A click outside the menu closes it.
+        // A click outside the menu (or the icon picker) closes it.
         if matches!(event.kind, WMEK::Press(_))
-            && self.side_tab_menu().is_some()
+            && (self.side_tab_menu().is_some()
+                || self.side_tab_icon_picker().is_some()
+                || self.side_tab_color_picker().is_some())
             && !matches!(
                 ui_item.as_ref().map(|i| &i.item_type),
-                Some(UIItemType::SideTabMenuItem(_))
+                Some(
+                    UIItemType::SideTabMenuItem(_)
+                        | UIItemType::SideTabIconChoice(_)
+                        | UIItemType::SideTabColorChoice(_)
+                )
             )
         {
             self.cancel_modal();
@@ -467,6 +490,12 @@ impl super::TermWindow {
                 self.mouse_event_close_tab(idx, event, context);
             }
             UIItemType::SideTab(idx) => self.mouse_event_side_tab(Some(idx), event, context),
+            UIItemType::SideTabToggle => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    self.emit_window_event("side-tab-toggle", None);
+                }
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
             UIItemType::SideTabSearch => {
                 if let WMEK::Press(MousePress::Left) = event.kind {
                     if self.side_tab_search().is_none() {
@@ -551,6 +580,34 @@ impl super::TermWindow {
                 }
                 context.set_cursor(Some(CursorIcon::Default));
             }
+            UIItemType::SideTabColorChoice(i) => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    if let Some(modal) = self.side_tab_color_picker() {
+                        let keep_open = modal
+                            .downcast_ref::<crate::termwindow::sidecolor::SideTabColorPicker>()
+                            .map_or(false, |p| p.pick(i, self));
+                        if !keep_open {
+                            self.cancel_modal();
+                        }
+                    }
+                    self.invalidate_side_tab_bar();
+                }
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
+            UIItemType::SideTabIconChoice(i) => {
+                if let WMEK::Press(MousePress::Left) = event.kind {
+                    if let Some(modal) = self.side_tab_icon_picker() {
+                        let keep_open = modal
+                            .downcast_ref::<crate::termwindow::sideicon::SideTabIconPicker>()
+                            .map_or(false, |p| p.pick(i, self));
+                        if !keep_open {
+                            self.cancel_modal();
+                        }
+                    }
+                    self.invalidate_side_tab_bar();
+                }
+                context.set_cursor(Some(CursorIcon::Pointer));
+            }
             UIItemType::SideTabFolder(idx) => {
                 match event.kind {
                     WMEK::Press(MousePress::Left) => self.open_side_tab_folder(idx),
@@ -574,6 +631,18 @@ impl super::TermWindow {
     ) {
         match event.kind {
             WMEK::Press(MousePress::Left) => {
+                // The color strip at the left edge opens the color card.
+                if let Some(idx) = idx.filter(|_| self.side_tab_on_color(event.coords.x as f32)) {
+                    self.open_side_tab_color_picker(idx, event.coords.y as f32);
+                    context.set_cursor(Some(CursorIcon::Pointer));
+                    return;
+                }
+                // A click on the icon at the start of a row opens the quick icon picker.
+                if let Some(idx) = idx.filter(|_| self.side_tab_on_icon(event.coords.x as f32)) {
+                    self.open_side_tab_icon_picker(idx, event.coords.y as f32);
+                    context.set_cursor(Some(CursorIcon::Pointer));
+                    return;
+                }
                 if let Some(idx) = idx {
                     self.activate_tab(idx as isize).ok();
                     // A second click on the same row soon after: edit its title and description.
@@ -607,7 +676,13 @@ impl super::TermWindow {
             }
             _ => {}
         }
-        context.set_cursor(Some(CursorIcon::Default));
+        let x = event.coords.x as f32;
+        let on_icon = idx.is_some() && (self.side_tab_on_icon(x) || self.side_tab_on_color(x));
+        context.set_cursor(Some(if on_icon {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::Default
+        }));
     }
 
     pub fn mouse_event_close_tab(

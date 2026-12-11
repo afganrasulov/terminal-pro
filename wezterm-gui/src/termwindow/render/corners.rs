@@ -1,3 +1,5 @@
+// Rounded corners are unused while the app uses square corners; kept for a later design change.
+#![allow(dead_code)]
 use crate::customglyph::*;
 
 pub const TOP_LEFT_ROUNDED_CORNER: &[Poly] = &[Poly {

@@ -4,10 +4,11 @@
 //! same amount (see `side_tab_bar_pixels`, added to the left padding), so the
 //! list never covers terminal content.
 
-use crate::tabbar::{side_tab_drop_slot, side_tab_matches, side_tab_move_target, SideTabEntry};
+use crate::tabbar::{side_tab_drop_slot, side_tab_matches, side_tab_move_target, SideTabEntry, TabWork};
 use crate::termwindow::box_model::*;
-use crate::termwindow::render::corners::*;
 use crate::termwindow::sideedit::{EditField, SideTabEdit};
+use crate::termwindow::sidecolor::SideTabColorPicker;
+use crate::termwindow::sideicon::{IconChoice, SideTabIconPicker};
 use crate::termwindow::sidemenu::{MenuAction, SideTabMenu};
 use crate::termwindow::sidesearch::SideTabSearch;
 use crate::termwindow::{SideTabDrag, UIItem, UIItemType};
@@ -18,7 +19,7 @@ use window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, WindowO
 
 /// Width of the side tab list in pixels; zero when it is turned off.
 pub fn side_tab_bar_pixels(config: &config::Config, ctx: DimensionContext) -> f32 {
-    if !config.enable_tab_bar {
+    if !config.enable_tab_bar || config.side_tab_bar_collapsed {
         return 0.;
     }
     config
@@ -29,8 +30,24 @@ pub fn side_tab_bar_pixels(config: &config::Config, ctx: DimensionContext) -> f3
 }
 
 /// Rows of the list, as a share of one title-font cell height.
-const ROW_PADDING: f32 = 0.45;
-const ROW_GAP: f32 = 0.15;
+const ROW_PADDING: f32 = 0.75;
+const ROW_GAP: f32 = 0.;
+/// Width of the icon column at the start of a row, in title-font cells.
+const ICON_COLUMN: f32 = 2.3;
+/// Status colors (sRGB): working is amber, done is green.
+const WORKING_COLOR: (u8, u8, u8) = (0xf5, 0xa3, 0x3b);
+const DONE_COLOR: (u8, u8, u8) = (0x5f, 0xd0, 0x68);
+/// The light that sweeps along a working row.
+const SWEEP_COLOR: (u8, u8, u8) = (0x7c, 0xe8, 0x6a);
+/// One pass of that light, in seconds, and how often it is redrawn.
+const WORK_SWEEP_SECS: f32 = 1.8;
+const WORK_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+/// Space left and right of a row's content, in title-font cells.
+const ROW_SIDE_PADDING: f32 = 1.1;
+/// The color strip at the left edge of a row, in points (scaled by DPI).
+const STRIP_POINTS: f32 = 6.;
+/// Terminal glyph shown before a tab title that has no icon of its own (Nerd Font).
+const TAB_GLYPH: &str = "\u{e795}";
 /// How long the mouse rests on a row before its card appears.
 const HOVER_DELAY: std::time::Duration = std::time::Duration::from_millis(550);
 /// Folder glyph (Nerd Font, bundled with WezTerm).
@@ -52,34 +69,24 @@ fn side_tab_rows(items: &[UIItem]) -> Vec<(usize, f32, f32)> {
     rows
 }
 
-fn rounded(radius: Dimension) -> Corners {
-    Corners {
-        top_left: SizedPoly {
-            width: radius,
-            height: radius,
-            poly: TOP_LEFT_ROUNDED_CORNER,
-        },
-        top_right: SizedPoly {
-            width: radius,
-            height: radius,
-            poly: TOP_RIGHT_ROUNDED_CORNER,
-        },
-        bottom_left: SizedPoly {
-            width: radius,
-            height: radius,
-            poly: BOTTOM_LEFT_ROUNDED_CORNER,
-        },
-        bottom_right: SizedPoly {
-            width: radius,
-            height: radius,
-            poly: BOTTOM_RIGHT_ROUNDED_CORNER,
-        },
-    }
-}
 
 impl crate::TermWindow {
     pub fn side_tab_bar_enabled(&self) -> bool {
         self.side_tab_bar_width_px() > 0.
+    }
+
+    /// Whether this window uses the side tab list, shown or hidden.
+    pub fn side_panel_configured(&self) -> bool {
+        self.config.enable_tab_bar
+            && self
+                .config
+                .side_tab_bar_width
+                .evaluate_as_pixels(DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: self.terminal_size.pixel_width as f32,
+                    pixel_cell: self.render_metrics.cell_size.width as f32,
+                })
+                > 0.
     }
 
     pub fn side_tab_bar_width_px(&self) -> f32 {
@@ -285,6 +292,137 @@ impl crate::TermWindow {
         self.invalidate_side_tab_bar();
     }
 
+    pub fn side_tab_icon_picker(&self) -> Option<std::rc::Rc<dyn crate::termwindow::modal::Modal>> {
+        self.get_modal()
+            .filter(|m| m.downcast_ref::<SideTabIconPicker>().is_some())
+    }
+
+    /// Whether a point at `x` (window pixels) is over the icon at the start of a row.
+    pub fn side_tab_on_icon(&self, x: f32) -> bool {
+        let Ok(font) = self.fonts.title_font() else {
+            return false;
+        };
+        let cell_w = RenderMetrics::with_font_metrics(&font.metrics()).cell_size.width as f32;
+        let left = self.side_list_area().min_x();
+        !self.side_tab_on_color(x) && x >= left && x < left + cell_w * (ROW_SIDE_PADDING + 3.)
+    }
+
+    /// Opens the icon grid just under the row of `tab_idx`.
+    pub fn open_side_tab_icon_picker(&mut self, tab_idx: usize, y: f32) {
+        let current = self
+            .side_tabs
+            .iter()
+            .find(|t| t.tab_idx == tab_idx)
+            .and_then(|t| t.pane_id)
+            .and_then(|id| mux::Mux::get().get_pane(id))
+            .and_then(|pane| pane.copy_user_vars().get("sekme_ikon").cloned())
+            .unwrap_or_default();
+        let below = side_tab_rows(&self.ui_items)
+            .into_iter()
+            .find(|r| r.0 == tab_idx)
+            .map(|(_, top, height)| top + height)
+            .unwrap_or(y);
+        let x = self.side_list_area().min_x() + 8.;
+        self.side_tab_hover = None;
+        self.set_modal(std::rc::Rc::new(SideTabIconPicker::new(tab_idx, x, below + 4., current)));
+        self.invalidate_side_tab_bar();
+    }
+
+    /// Applies a choice from the icon grid to the tab's active pane.
+    pub fn pick_side_tab_icon(&mut self, tab_idx: usize, pick: IconChoice) {
+        let icon = match pick {
+            IconChoice::Icon(icon) => icon,
+            IconChoice::Remove => "",
+            // Switching sets is handled by the picker itself.
+            IconChoice::Mode(_) => return,
+            IconChoice::More => {
+                self.run_side_tab_menu_action(tab_idx, MenuAction::Icon);
+                return;
+            }
+        };
+        self.set_side_tab_vars(tab_idx, &[("sekme_ikon", icon)]);
+    }
+
+    /// Sends a window event to the Lua config for the active pane of a tab.
+    pub fn emit_side_tab_event(&mut self, tab_idx: usize, name: &str) {
+        let pane_id = self
+            .side_tabs
+            .iter()
+            .find(|t| t.tab_idx == tab_idx)
+            .and_then(|t| t.pane_id);
+        self.emit_window_event(name, pane_id);
+    }
+
+    /// Sets user vars on the active pane of a tab, as the shell would.
+    pub fn set_side_tab_vars(&mut self, tab_idx: usize, vars: &[(&str, &str)]) {
+        let pane = self
+            .side_tabs
+            .iter()
+            .find(|t| t.tab_idx == tab_idx)
+            .and_then(|t| t.pane_id)
+            .and_then(|id| mux::Mux::get().get_pane(id));
+        if let Some(pane) = pane {
+            let text: String = vars
+                .iter()
+                .map(|(name, value)| crate::termwindow::sideedit::set_user_var(name, value))
+                .collect();
+            let mut parser = termwiz::escape::parser::Parser::new();
+            let mut actions = vec![];
+            parser.parse(text.as_bytes(), |action| actions.push(action));
+            pane.perform_actions(actions);
+        }
+        self.invalidate_side_tab_bar();
+    }
+
+    pub fn side_tab_color_picker(&self) -> Option<std::rc::Rc<dyn crate::termwindow::modal::Modal>> {
+        self.get_modal()
+            .filter(|m| m.downcast_ref::<SideTabColorPicker>().is_some())
+    }
+
+    /// Width of the color strip in pixels.
+    fn side_strip_px(&self) -> f32 {
+        (STRIP_POINTS * self.dimensions.dpi as f32 / 72.).round()
+    }
+
+    /// Whether a point at `x` (window pixels) is over the color strip of a row.
+    pub fn side_tab_on_color(&self, x: f32) -> bool {
+        let Ok(font) = self.fonts.title_font() else {
+            return false;
+        };
+        let cell_w = RenderMetrics::with_font_metrics(&font.metrics()).cell_size.width as f32;
+        let left = self.side_list_area().min_x();
+        x >= left && x < left + self.side_strip_px() + cell_w * ROW_SIDE_PADDING * 0.6
+    }
+
+    /// Opens the color card just under the row of `tab_idx`.
+    pub fn open_side_tab_color_picker(&mut self, tab_idx: usize, y: f32) {
+        // The color the row shows now: its own, or the default for new tabs.
+        let shown = self
+            .side_tabs
+            .iter()
+            .find(|t| t.tab_idx == tab_idx)
+            .and_then(|t| t.color);
+        let fill = shown.map_or((crate::tabbar::DEFAULT_TAB_FILL * 100.) as u8, |(_, f)| {
+            (f * 100.).round() as u8
+        });
+        let color = shown.map(|(c, _)| crate::tabbar::hex_color(c));
+        let below = side_tab_rows(&self.ui_items)
+            .into_iter()
+            .find(|r| r.0 == tab_idx)
+            .map(|(_, top, height)| top + height)
+            .unwrap_or(y);
+        let x = self.side_list_area().min_x() + 8.;
+        self.side_tab_hover = None;
+        self.set_modal(std::rc::Rc::new(SideTabColorPicker::new(
+            tab_idx,
+            x,
+            below + 4.,
+            color,
+            fill,
+        )));
+        self.invalidate_side_tab_bar();
+    }
+
     pub fn run_side_tab_menu_action(&mut self, tab_idx: usize, action: MenuAction) {
         let entry = self.side_tabs.iter().find(|t| t.tab_idx == tab_idx).cloned();
         let folder = entry.as_ref().and_then(|e| e.folder.clone());
@@ -457,7 +595,6 @@ impl crate::TermWindow {
             .side_tab_scroll
             .min(filtered.len().saturating_sub(fits));
 
-        let radius = Dimension::Cells(0.45);
         let mut children = vec![];
         // Rows fill the panel: content width = panel - margins - padding - border.
         let cell_w = metrics.cell_size.width as f32;
@@ -472,13 +609,12 @@ impl crate::TermWindow {
             Some((query, _)) if !query.is_empty() => (format!("{query}▏"), false),
             Some(_) => ("▏".to_string(), false),
             None => (
-                format!("⌕  {}", self.config.side_tab_bar_search_placeholder),
+                format!("\u{f002}   {}", self.config.side_tab_bar_search_placeholder),
                 true,
             ),
         };
-        let field_bg = LinearRgba::with_components(
-            bar_fg.0, bar_fg.1, bar_fg.2, if search.is_some() { 0.14 } else { 0.07 },
-        );
+        // The search field sits on the panel itself, without a box.
+        let field_bg = LinearRgba::TRANSPARENT;
         
         children.push(
             Element::new(&font, ElementContent::Text(search_text))
@@ -497,7 +633,6 @@ impl crate::TermWindow {
                     top: Dimension::Cells(0.45),
                     bottom: Dimension::Cells(0.45),
                 })
-                .border_corners(Some(rounded(radius)))
                 .colors(ElementColors {
                     border: BorderColor::new(field_bg),
                     bg: field_bg.into(),
@@ -593,7 +728,6 @@ impl crate::TermWindow {
                             top: Dimension::Cells(0.25),
                             bottom: Dimension::Cells(0.25),
                         })
-                        .border_corners(Some(rounded(Dimension::Cells(0.35))))
                         .colors(ElementColors {
                             border: BorderColor::new(bg),
                             bg: bg.into(),
@@ -601,14 +735,14 @@ impl crate::TermWindow {
                         })
                 };
                 let auto_name = if entry.plain_title.is_empty() {
-                    "Ad ver".to_string()
+                    crate::i18n::t("Ad ver", "Name it").to_string()
                 } else {
                     entry.plain_title.clone()
                 };
                 let parts = vec![
                     field_el(title, &auto_name, *field == EditField::Title, 0., 0),
-                    field_el(description, "Açıklama ekle…", *field == EditField::Description, 0.3, 1),
-                    Element::new(&font, ElementContent::Text("Enter kaydet · Tab geç · Esc vazgeç".to_string()))
+                    field_el(description, crate::i18n::t("Açıklama ekle…", "Add a description…"), *field == EditField::Description, 0.3, 1),
+                    Element::new(&font, ElementContent::Text(crate::i18n::t("Enter kaydet · Tab geç · Esc vazgeç", "Enter save · Tab next · Esc cancel").to_string()))
                         .display(DisplayType::Block)
                         .margin(BoxDimension {
                             left: Dimension::Cells(0.2),
@@ -640,7 +774,6 @@ impl crate::TermWindow {
                             top: Dimension::Cells(0.45),
                             bottom: Dimension::Cells(0.45),
                         })
-                        .border_corners(Some(rounded(radius)))
                         .colors(ElementColors {
                             border: BorderColor::new(base),
                             bg: base.into(),
@@ -650,11 +783,27 @@ impl crate::TermWindow {
                 continue;
             }
             let is_selected = selected_row == Some(row);
-            // A color set by format-tab-title (e.g. `sekme` in the shell) wins.
-            let custom_bg = entry.title.get_cell(0).and_then(|c| match c.attrs().background() {
-                wezterm_term::color::ColorAttribute::Default => None,
-                col => Some(palette.resolve_bg(col).to_linear()),
-            });
+            // The tab color (from the color strip, or `sekme` in the shell) paints
+            // the row as strongly as its fill; a background from format-tab-title
+            // still works for other setups.
+            let tab_color = entry.color.map(|(c, fill)| (c.to_linear(), fill));
+            let custom_bg = tab_color
+                .map(|(c, fill)| {
+                    // The open tab stands out: a light fill gets stronger, others fade a little.
+                    let alpha = if entry.active || is_selected {
+                        if fill < 0.5 { fill + 0.15 } else { fill }
+                    } else {
+                        fill * 0.7
+                    };
+                    LinearRgba::with_components(c.0, c.1, c.2, alpha)
+                })
+                .or_else(|| {
+                    entry.title.get_cell(0).and_then(|c| match c.attrs().background() {
+                        wezterm_term::color::ColorAttribute::Default => None,
+                        col => Some(palette.resolve_bg(col).to_linear()),
+                    })
+                });
+            let strip = tab_color.map(|(c, _)| LinearRgba::with_components(c.0, c.1, c.2, 1.));
             let (bg, fg) = if entry.active {
                 (active.bg_color.to_linear(), active.fg_color.to_linear())
             } else {
@@ -687,19 +836,90 @@ impl crate::TermWindow {
             } else {
                 bg
             };
-            let edge = bg;
-            let mut row_parts = vec![Element::with_line(&font, &entry.title, &palette).colors(
+            // Flat full-width rows: only the active, hovered or colored row gets a fill.
+            let tint = |a: f32| LinearRgba::with_components(bar_fg.0, bar_fg.1, bar_fg.2, a);
+            let bg = match custom_bg {
+                Some(_) => bg,
+                None if entry.active || is_selected || dragged => tint(0.085),
+                None => LinearRgba::TRANSPARENT,
+            };
+            let hover_bg = custom_bg.unwrap_or_else(|| {
+                if entry.active {
+                    tint(0.085)
+                } else {
+                    tint(0.045)
+                }
+            });
+            // White text once the color is strong enough to carry it.
+            let fg = match tab_color {
+                Some((_, fill)) if fill >= 0.5 => LinearRgba::with_components(1., 1., 1., 1.),
+                _ => fg,
+            };
+            let strip_rest = strip.unwrap_or(LinearRgba::TRANSPARENT);
+            // Without a color, the strip shows faintly under the mouse: it is clickable.
+            let strip_hover = strip.unwrap_or_else(|| tint(0.3));
+            let icon_color = self
+                .config
+                .side_tab_bar_icon_color
+                .map(|c| c.to_linear())
+                .unwrap_or_else(|| palette.cursor_bg.to_linear());
+            // The icon sits in its own column so a status line can line up under the name.
+            // The user's icon (emoji, or a single-color glyph drawn in the text color),
+            // otherwise the terminal glyph in the accent color.
+            let (icon_text, icon_fg) = if entry.icon.is_empty() {
+                (TAB_GLYPH.to_string(), icon_color)
+            } else {
+                (entry.icon.clone(), fg)
+            };
+            let mut row_parts = vec![Element::new(&font, ElementContent::Text(icon_text))
+                .min_width(Some(Dimension::Cells(ICON_COLUMN)))
+                .max_width(Some(Dimension::Cells(ICON_COLUMN)))
+                .colors(ElementColors {
+                    border: BorderColor::default(),
+                    bg: LinearRgba::TRANSPARENT.into(),
+                    text: icon_fg.into(),
+                })];
+            row_parts.push(Element::with_line(&font, &entry.title, &palette).colors(
                 ElementColors {
                     border: BorderColor::default(),
                     bg: LinearRgba::TRANSPARENT.into(),
                     text: fg.into(),
                 },
-            )];
+            ));
             if entry.folder.is_some() {
                 row_parts.push(
                     Element::new(&font, ElementContent::Text(FOLDER_GLYPH.to_string()))
                         .float(Float::Right)
                         .item_type(UIItemType::SideTabFolder(entry.tab_idx))
+                        .padding(BoxDimension {
+                            left: Dimension::Cells(0.4),
+                            right: Dimension::Cells(0.),
+                            top: Dimension::Cells(0.),
+                            bottom: Dimension::Cells(0.),
+                        })
+                        .colors(ElementColors {
+                            border: BorderColor::default(),
+                            bg: LinearRgba::TRANSPARENT.into(),
+                            text: fg.mul_alpha(0.35).into(),
+                        })
+                        .hover_colors(Some(ElementColors {
+                            border: BorderColor::default(),
+                            bg: LinearRgba::TRANSPARENT.into(),
+                            text: fg.into(),
+                        })),
+                );
+            }
+            // Working / done: a dot at the right and a word under the name.
+            let status = match entry.work {
+                TabWork::Idle => None,
+                TabWork::Working => Some((crate::i18n::t("çalışıyor", "working"), WORKING_COLOR)),
+                TabWork::Done { .. } => Some((crate::i18n::t("bitti", "done"), DONE_COLOR)),
+            };
+            if let Some((word, (r, g, b))) = status {
+                let color = LinearRgba::with_srgba(r, g, b, 255);
+                row_parts.push(
+                    Element::new(&font, ElementContent::Text("●".to_string()))
+                        .float(Float::Right)
                         .padding(BoxDimension {
                             left: Dimension::Cells(0.4),
                             right: Dimension::Cells(0.2),
@@ -709,53 +929,73 @@ impl crate::TermWindow {
                         .colors(ElementColors {
                             border: BorderColor::default(),
                             bg: LinearRgba::TRANSPARENT.into(),
-                            text: fg.mul_alpha(0.4).into(),
+                            text: color.into(),
+                        }),
+                );
+                row_parts.push(
+                    Element::new(&font, ElementContent::Text(word.to_string()))
+                        .display(DisplayType::Block)
+                        .padding(BoxDimension {
+                            // The name starts after a space; line the word up with it.
+                            left: Dimension::Cells(ICON_COLUMN + 0.3),
+                            right: Dimension::Cells(0.),
+                            top: Dimension::Cells(0.1),
+                            bottom: Dimension::Cells(0.),
                         })
-                        .hover_colors(Some(ElementColors {
+                        .colors(ElementColors {
                             border: BorderColor::default(),
                             bg: LinearRgba::TRANSPARENT.into(),
-                            text: fg.into(),
-                        })),
+                            text: color.into(),
+                        }),
                 );
             }
+            let row_pad = ROW_SIDE_PADDING;
+            let row_v_pad = if status.is_some() { ROW_PADDING * 0.55 } else { ROW_PADDING };
+            let strip_px = self.side_strip_px();
+            let row_width = (area.width() - 1. - strip_px - cell_w * 2. * row_pad).max(0.);
             children.push(
                 Element::new(&font, ElementContent::Children(row_parts))
                     .display(DisplayType::Block)
                     .item_type(UIItemType::SideTab(entry.tab_idx))
-                    .min_width(fill(0.5))
-                    .max_width(Some(Dimension::Pixels(area.width() - cell_w * 1.2)))
-                    .margin(BoxDimension {
-                        left: Dimension::Cells(0.6),
-                        right: Dimension::Cells(0.6),
-                        top: Dimension::Cells(0.),
-                        bottom: Dimension::Cells(ROW_GAP),
-                    })
+                    .min_width(Some(Dimension::Pixels(row_width)))
+                    .max_width(Some(Dimension::Pixels(area.width() - 1.)))
                     .padding(BoxDimension {
-                        left: Dimension::Cells(0.5),
-                        right: Dimension::Cells(0.5),
-                        top: Dimension::Cells(ROW_PADDING),
-                        bottom: Dimension::Cells(ROW_PADDING),
+                        left: Dimension::Cells(row_pad),
+                        right: Dimension::Cells(row_pad),
+                        top: Dimension::Cells(row_v_pad),
+                        bottom: Dimension::Cells(row_v_pad),
                     })
-                    .border_corners(Some(rounded(radius)))
+                    .border(BoxDimension {
+                        left: Dimension::Pixels(strip_px),
+                        right: Dimension::Pixels(0.),
+                        top: Dimension::Pixels(0.),
+                        bottom: Dimension::Pixels(0.),
+                    })
                     .colors(ElementColors {
-                        border: BorderColor::new(edge),
+                        border: BorderColor {
+                            left: strip_rest,
+                            ..BorderColor::default()
+                        },
                         bg: bg.into(),
                         text: fg.into(),
                     })
-                    .hover_colors(if entry.active {
-                        None
-                    } else {
-                        Some(ElementColors {
-                            border: BorderColor::new(custom_bg.unwrap_or(hover.bg_color.to_linear())),
-                            bg: custom_bg.unwrap_or(hover.bg_color.to_linear()).into(),
-                            text: hover.fg_color.to_linear().into(),
-                        })
-                    }),
+                    .hover_colors(Some(ElementColors {
+                        border: BorderColor {
+                            left: strip_hover,
+                            ..BorderColor::default()
+                        },
+                        bg: hover_bg.into(),
+                        text: if entry.active || tab_color.is_some() { fg } else { hover.fg_color.to_linear() }.into(),
+                    })),
             );
         }
 
         // A thin line separating the list from the terminal.
-        let divider = LinearRgba::with_components(bar_fg.0, bar_fg.1, bar_fg.2, 0.08);
+        let divider = self
+            .config
+            .side_tab_bar_divider_color
+            .map(|c| c.to_linear())
+            .unwrap_or_else(|| LinearRgba::with_components(bar_fg.0, bar_fg.1, bar_fg.2, 0.08));
         let list = Element::new(&font, ElementContent::Children(children))
             .display(DisplayType::Block)
             .item_type(UIItemType::SideTabBar)
@@ -811,13 +1051,17 @@ impl crate::TermWindow {
 
     /// Asks for one more frame while something in the list is moving.
     pub(crate) fn side_tab_next_frame(&self) {
+        self.side_tab_next_frame_after(crate::termwindow::sideanim::FRAME);
+    }
+
+    pub(crate) fn side_tab_next_frame_after(&self, delay: std::time::Duration) {
         if self.side_anim_pending.replace(true) {
             return;
         }
         let pending = self.side_anim_pending.clone();
         if let Some(window) = self.window.clone() {
             promise::spawn::spawn(async move {
-                smol::Timer::after(crate::termwindow::sideanim::FRAME).await;
+                smol::Timer::after(delay).await;
                 pending.set(false);
                 window.invalidate();
             })
@@ -931,6 +1175,9 @@ impl crate::TermWindow {
             self.render_element(&shifted, gl_state, None)?;
         }
 
+        self.paint_side_tab_edge()?;
+        let working = self.paint_side_tab_work(&rows, &offsets, motion)?;
+
         let editing = self.side_tab_edit().is_some();
         // Right after a card closed, the next one shows at once (no delay, no fade).
         let warm = self.side_anim.card.is_some()
@@ -986,9 +1233,195 @@ impl crate::TermWindow {
             self.paint_side_tab_card(idx, y + dy, height, card_t, motion)?;
         }
         let menu_t = self.paint_side_tab_menu(motion)?;
+        self.paint_side_tab_icon_picker()?;
+        self.paint_side_tab_color_picker()?;
         if moving || card_t < 1. || menu_t < 1. {
             self.side_tab_next_frame();
+        } else if working {
+            // The working sweep is slow and thin: a calmer frame rate is enough.
+            self.side_tab_next_frame_after(WORK_FRAME);
         }
+        Ok(())
+    }
+
+    /// The edge between the list and the terminal, macOS style: a soft
+    /// shadow falling onto the list, and (with a divider color) a hairline
+    /// along the top of the terminal area too.
+    fn paint_side_tab_edge(&mut self) -> anyhow::Result<()> {
+        let strength = self.config.side_tab_bar_shadow.clamp(0., 1.);
+        let line = self.config.side_tab_bar_divider_color.map(|c| c.to_linear());
+        if strength <= 0. && line.is_none() {
+            return Ok(());
+        }
+        let area = self.side_list_area();
+        let gl_state = self.render_state.as_ref().unwrap();
+        let layer = gl_state.layer_for_zindex(10)?;
+        let mut layers = layer.quad_allocator();
+        let edge = area.max_x() - 1.;
+        if strength > 0. {
+            let scale = self.dimensions.dpi as f32 / 72.;
+            let width = (9. * scale).round().max(1.);
+            let steps = width as usize;
+            for i in 0..steps {
+                // Darkest at the line, fading out to the left.
+                let t = 1. - i as f32 / steps as f32;
+                let alpha = 0.32 * strength * t * t;
+                self.filled_rectangle(
+                    &mut layers,
+                    0,
+                    euclid::rect(edge - 1. - i as f32, area.min_y(), 1., area.height()),
+                    LinearRgba::with_components(0., 0., 0., alpha),
+                )?;
+            }
+        }
+        if let Some(line) = line {
+            let right = self.dimensions.pixel_width as f32 - area.max_x();
+            self.filled_rectangle(
+                &mut layers,
+                0,
+                euclid::rect(area.max_x() - 1., area.min_y(), right + 1., 1.),
+                line,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A thin line along the top of each working row with a soft light
+    /// sweeping across it. Without motion the line just glows. Returns whether
+    /// any row is working.
+    fn paint_side_tab_work(
+        &mut self,
+        rows: &[(usize, f32, f32)],
+        offsets: &std::collections::HashMap<usize, f32>,
+        motion: bool,
+    ) -> anyhow::Result<bool> {
+        let working: Vec<f32> = rows
+            .iter()
+            .filter(|(idx, _, _)| {
+                self.side_tabs
+                    .iter()
+                    .any(|t| t.tab_idx == *idx && t.work == TabWork::Working)
+            })
+            .map(|(idx, y, _)| *y + offsets.get(idx).copied().unwrap_or(0.))
+            .collect();
+        if working.is_empty() {
+            return Ok(false);
+        }
+        let area = self.side_list_area();
+        let scale = self.dimensions.dpi as f32 / 72.;
+        let thick = (1.5 * scale).round().max(1.);
+        let left = area.min_x();
+        let width = area.width() - 1.;
+        let (r, g, b) = SWEEP_COLOR;
+        let base = LinearRgba::with_srgba(r, g, b, 255);
+        let tint = |a: f32| LinearRgba::with_components(base.0, base.1, base.2, a);
+        // Where the light is, 0..1 across the row and a little past both ends.
+        let since = *self.side_anim.work.get_or_insert_with(std::time::Instant::now);
+        let phase = (since.elapsed().as_secs_f32() / WORK_SWEEP_SECS).fract();
+        let glow = width * 0.45;
+        let center = left - glow / 2. + phase * (width + glow);
+
+        let gl_state = self.render_state.as_ref().unwrap();
+        let layer = gl_state.layer_for_zindex(10)?;
+        let mut layers = layer.quad_allocator();
+        for y in working {
+            if !motion {
+                self.filled_rectangle(&mut layers, 0, euclid::rect(left, y, width, thick), tint(0.7))?;
+                continue;
+            }
+            self.filled_rectangle(&mut layers, 0, euclid::rect(left, y, width, thick), tint(0.18))?;
+            const SLICES: usize = 28;
+            let slice = glow / SLICES as f32;
+            for i in 0..SLICES {
+                let x = center - glow / 2. + i as f32 * slice;
+                let (x0, x1) = (x.max(left), (x + slice).min(left + width));
+                if x1 <= x0 {
+                    continue;
+                }
+                // Bright in the middle, fading to both sides.
+                let t = (i as f32 + 0.5) / SLICES as f32;
+                let a = (std::f32::consts::PI * t).sin().powi(2);
+                self.filled_rectangle(
+                    &mut layers,
+                    0,
+                    euclid::rect(x0, y, x1 - x0, thick),
+                    tint(a * 0.95),
+                )?;
+            }
+        }
+        Ok(motion)
+    }
+
+    /// The button in the top bar that hides or shows the tab list: a small
+    /// window outline with its left pane filled while the list is shown. It sits
+    /// at the right edge of the list, or after the window buttons when hidden.
+    pub fn paint_side_tab_toggle(&mut self) -> anyhow::Result<()> {
+        self.top_button_items.retain(|i| i.item_type != UIItemType::SideTabToggle);
+        if !self.side_panel_configured() || !self.show_tab_bar || self.config.tab_bar_at_bottom {
+            return Ok(());
+        }
+        let scale = self.dimensions.dpi as f32 / 72.;
+        let border = self.get_os_border();
+        let bar_h = self.tab_bar_pixel_height().unwrap_or(0.);
+        let (w, h) = ((17. * scale).round(), (13. * scale).round());
+        let shown = self.side_tab_bar_enabled();
+        let left = border.left.get() as f32;
+        let x = if shown {
+            left + self.side_tab_bar_width_px() - w - (14. * scale).round()
+        } else if cfg!(target_os = "macos") {
+            // Clear of the red, yellow and green buttons.
+            left + (80. * scale).round()
+        } else {
+            left + (14. * scale).round()
+        };
+        let y = border.top.get() as f32 + ((bar_h - h) / 2.).round();
+
+        // A larger, invisible hit area around the drawing.
+        let pad = (6. * scale).round();
+        let hit = euclid::rect(x - pad, y - pad, w + 2. * pad, h + 2. * pad);
+        let hovered = matches!(
+            self.last_ui_item.as_ref().map(|i| &i.item_type),
+            Some(UIItemType::SideTabToggle)
+        );
+        let fg: LinearRgba = self.config.window_frame.active_titlebar_fg.to_linear();
+        let ink = fg.mul_alpha(if hovered { 0.95 } else { 0.55 });
+
+        let gl_state = self.render_state.as_ref().unwrap();
+        let layer = gl_state.layer_for_zindex(10)?;
+        let mut layers = layer.quad_allocator();
+        if hovered {
+            self.filled_rectangle(&mut layers, 0, hit, fg.mul_alpha(0.1))?;
+        }
+        let line = (1.2 * scale).round().max(1.);
+        // Outline.
+        for rect in [
+            euclid::rect(x, y, w, line),
+            euclid::rect(x, y + h - line, w, line),
+            euclid::rect(x, y, line, h),
+            euclid::rect(x + w - line, y, line, h),
+        ] {
+            self.filled_rectangle(&mut layers, 0, rect, ink)?;
+        }
+        // The left pane: filled while the list is shown, a divider when hidden.
+        let pane_w = (5. * scale).round();
+        if shown {
+            self.filled_rectangle(
+                &mut layers,
+                0,
+                euclid::rect(x + line, y + line, pane_w, h - 2. * line),
+                ink,
+            )?;
+        } else {
+            self.filled_rectangle(&mut layers, 0, euclid::rect(x + pane_w, y, line, h), ink)?;
+        }
+        drop(layers);
+        self.top_button_items.push(UIItem {
+            x: hit.min_x().max(0.) as usize,
+            y: hit.min_y().max(0.) as usize,
+            width: hit.width() as usize,
+            height: hit.height() as usize,
+            item_type: UIItemType::SideTabToggle,
+        });
         Ok(())
     }
 
@@ -1081,7 +1514,6 @@ impl crate::TermWindow {
                 top: Dimension::Cells(0.3),
                 bottom: Dimension::Cells(0.3),
             })
-            .border_corners(Some(rounded(Dimension::Cells(0.6))))
             .colors(ElementColors {
                 border: BorderColor::new(menu_bg),
                 bg: menu_bg.into(),
@@ -1124,6 +1556,423 @@ impl crate::TermWindow {
         self.render_element(&computed, gl_state, None)?;
         self.ui_items.append(&mut items);
         Ok(t)
+    }
+
+    /// Draws the quick icon grid when it is open. It appears at once: it is a
+    /// small, frequent action, so it skips the entrance animation.
+    fn paint_side_tab_icon_picker(&mut self) -> anyhow::Result<()> {
+        let Some(modal) = self.side_tab_icon_picker() else {
+            return Ok(());
+        };
+        let Some(picker) = modal.downcast_ref::<SideTabIconPicker>() else {
+            return Ok(());
+        };
+        use crate::termwindow::sideicon::{choice, icons, COLUMNS};
+        let mono = picker.mono();
+        let set = icons(mono);
+        let font = self.fonts.title_font()?;
+        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
+        let fg: LinearRgba = self.config.window_frame.active_titlebar_fg.to_linear();
+        let base: LinearRgba = self.config.window_frame.active_titlebar_bg.to_linear();
+        let lift = |k: f32| {
+            LinearRgba::with_components(
+                base.0 + (1. - base.0) * k,
+                base.1 + (1. - base.1) * k,
+                base.2 + (1. - base.2) * k,
+                1.,
+            )
+        };
+        let card_bg = lift(0.03);
+        let hover_bg = lift(0.1);
+        let picked_bg = lift(0.16);
+        let rule = LinearRgba::with_components(fg.0, fg.1, fg.2, 0.1);
+        let cell = |i: usize, text: String, wide: bool| {
+            let selected = picker.selected() == Some(i);
+            let current = match choice(i, mono) {
+                Some(IconChoice::Icon(icon)) => icon == picker.current,
+                Some(IconChoice::Mode(m)) => m == mono,
+                _ => false,
+            };
+            let bg = if selected {
+                hover_bg
+            } else if current {
+                picked_bg
+            } else {
+                card_bg
+            };
+            // Single-color glyphs are half as wide as emoji: more room keeps the grid even.
+            let pad = if wide {
+                0.8
+            } else if mono {
+                0.85
+            } else {
+                0.45
+            };
+            Element::new(&font, ElementContent::Text(text))
+                .item_type(UIItemType::SideTabIconChoice(i))
+                .padding(BoxDimension {
+                    left: Dimension::Cells(pad),
+                    right: Dimension::Cells(pad),
+                    top: Dimension::Cells(0.35),
+                    bottom: Dimension::Cells(0.35),
+                })
+                .colors(ElementColors {
+                    border: BorderColor::new(bg),
+                    bg: bg.into(),
+                    text: fg.mul_alpha(if wide { 0.8 } else { 1. }).into(),
+                })
+                .hover_colors(Some(ElementColors {
+                    border: BorderColor::new(hover_bg),
+                    bg: hover_bg.into(),
+                    text: fg.into(),
+                }))
+        };
+        // The set switch on top: colored emoji, or glyphs in the text color.
+        let mut rows = vec![Element::new(
+            &font,
+            ElementContent::Children(vec![
+                cell(set.len() + 2, crate::i18n::t("Renkli", "Color").to_string(), true),
+                cell(set.len() + 3, crate::i18n::t("Tek renk", "Mono").to_string(), true),
+            ]),
+        )
+        .display(DisplayType::Block)
+        .margin(BoxDimension {
+            left: Dimension::Cells(0.),
+            right: Dimension::Cells(0.),
+            top: Dimension::Cells(0.),
+            bottom: Dimension::Pixels(6.),
+        })];
+        for (r, chunk) in set.chunks(COLUMNS).enumerate() {
+            let cells = chunk
+                .iter()
+                .enumerate()
+                .map(|(c, icon)| cell(r * COLUMNS + c, icon.to_string(), false))
+                .collect();
+            rows.push(Element::new(&font, ElementContent::Children(cells)).display(DisplayType::Block));
+        }
+        rows.push(
+            Element::new(
+                &font,
+                ElementContent::Children(vec![
+                    cell(set.len(), format!("\u{f00d}  {}", crate::i18n::t("Kaldır", "Remove")), true),
+                    cell(set.len() + 1, format!("\u{f141}  {}", crate::i18n::t("Daha fazla…", "More…")), true),
+                ]),
+            )
+            .display(DisplayType::Block)
+            .margin(BoxDimension {
+                left: Dimension::Cells(0.),
+                right: Dimension::Cells(0.),
+                top: Dimension::Pixels(6.),
+                bottom: Dimension::Cells(0.),
+            })
+            .padding(BoxDimension {
+                left: Dimension::Cells(0.),
+                right: Dimension::Cells(0.),
+                top: Dimension::Pixels(6.),
+                bottom: Dimension::Cells(0.),
+            })
+            .border(BoxDimension {
+                left: Dimension::Pixels(0.),
+                right: Dimension::Pixels(0.),
+                top: Dimension::Pixels(1.),
+                bottom: Dimension::Pixels(0.),
+            })
+            .colors(ElementColors {
+                border: BorderColor {
+                    left: card_bg,
+                    right: card_bg,
+                    top: rule,
+                    bottom: card_bg,
+                },
+                bg: card_bg.into(),
+                text: fg.into(),
+            }),
+        );
+        let card = Element::new(&font, ElementContent::Children(rows))
+            .display(DisplayType::Block)
+            .padding(BoxDimension {
+                left: Dimension::Cells(0.4),
+                right: Dimension::Cells(0.4),
+                top: Dimension::Cells(0.4),
+                bottom: Dimension::Cells(0.4),
+            })
+            .colors(ElementColors {
+                border: BorderColor::new(card_bg),
+                bg: card_bg.into(),
+                text: fg.into(),
+            });
+
+        let win_w = self.dimensions.pixel_width as f32;
+        let win_h = self.dimensions.pixel_height as f32;
+        let mut computed = self.compute_element(
+            &LayoutContext {
+                height: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: win_h,
+                    pixel_cell: metrics.cell_size.height as f32,
+                },
+                width: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: win_w,
+                    pixel_cell: metrics.cell_size.width as f32,
+                },
+                bounds: euclid::rect(0., 0., win_w, win_h),
+                metrics: &metrics,
+                gl_state: self.render_state.as_ref().unwrap(),
+                zindex: 40,
+            },
+            &card,
+        )?;
+        let (w, h) = (computed.bounds.width(), computed.bounds.height());
+        let x = picker.x.min(win_w - w - 6.).max(4.);
+        // Under the row when it fits, otherwise above the bottom edge.
+        let y = picker.y.min(win_h - h - 6.).max(4.);
+        computed.translate(euclid::vec2(x, y));
+        let mut items = computed.ui_items();
+        let gl_state = self.render_state.as_ref().unwrap();
+        self.render_element(&computed, gl_state, None)?;
+        self.ui_items.append(&mut items);
+        Ok(())
+    }
+
+    /// Draws the color card when it is open: swatches, fill steps, remove.
+    fn paint_side_tab_color_picker(&mut self) -> anyhow::Result<()> {
+        let Some(modal) = self.side_tab_color_picker() else {
+            return Ok(());
+        };
+        let Some(picker) = modal.downcast_ref::<SideTabColorPicker>() else {
+            return Ok(());
+        };
+        use crate::termwindow::sidecolor::{COLORS, FILLS};
+        let font = self.fonts.title_font()?;
+        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
+        let fg: LinearRgba = self.config.window_frame.active_titlebar_fg.to_linear();
+        let base: LinearRgba = self.config.window_frame.active_titlebar_bg.to_linear();
+        let lift = |k: f32| {
+            LinearRgba::with_components(
+                base.0 + (1. - base.0) * k,
+                base.1 + (1. - base.1) * k,
+                base.2 + (1. - base.2) * k,
+                1.,
+            )
+        };
+        let card_bg = lift(0.03);
+        let hover_bg = lift(0.1);
+        let rule = LinearRgba::with_components(fg.0, fg.1, fg.2, 0.1);
+        let white = LinearRgba::with_components(1., 1., 1., 1.);
+        let pad = |l: f32, r: f32, t: f32, b: f32| BoxDimension {
+            left: Dimension::Cells(l),
+            right: Dimension::Cells(r),
+            top: Dimension::Cells(t),
+            bottom: Dimension::Cells(b),
+        };
+        let label = |text: &str| {
+            Element::new(&font, ElementContent::Text(text.to_string()))
+                .display(DisplayType::Block)
+                .padding(pad(0.3, 0., 0.2, 0.25))
+                .colors(ElementColors {
+                    border: BorderColor::default(),
+                    bg: LinearRgba::TRANSPARENT.into(),
+                    text: fg.mul_alpha(0.55).into(),
+                })
+        };
+
+        // Swatches: the picked one carries a check mark; under the mouse, a light ring.
+        let swatches = COLORS
+            .iter()
+            .enumerate()
+            .map(|(i, (hex, _))| {
+                let color = hex
+                    .parse::<wezterm_term::color::SrgbaTuple>()
+                    .map(|c| c.to_linear())
+                    .unwrap_or(fg);
+                let current = picker.is_current(i);
+                let selected = picker.selected() == Some(i);
+                let ring = if selected { fg.mul_alpha(0.8) } else { color };
+                Element::new(&font, ElementContent::Text(if current { "✓".into() } else { " ".into() }))
+                    .item_type(UIItemType::SideTabColorChoice(i))
+                    .margin(BoxDimension {
+                        left: Dimension::Pixels(2.),
+                        right: Dimension::Pixels(2.),
+                        top: Dimension::Pixels(0.),
+                        bottom: Dimension::Pixels(0.),
+                    })
+                    .padding(pad(0.55, 0.55, 0.2, 0.2))
+                    .border(BoxDimension::new(Dimension::Pixels(2.)))
+                    .colors(ElementColors {
+                        border: BorderColor::new(ring),
+                        bg: color.into(),
+                        text: white.into(),
+                    })
+                    .hover_colors(Some(ElementColors {
+                        border: BorderColor::new(fg.mul_alpha(0.8)),
+                        bg: color.into(),
+                        text: white.into(),
+                    }))
+            })
+            .collect();
+
+        // Fill steps, each previewed in the picked color at that strength.
+        let preview = picker
+            .color()
+            .and_then(|hex| hex.parse::<wezterm_term::color::SrgbaTuple>().ok())
+            .map(|c| c.to_linear())
+            .unwrap_or_else(|| {
+                COLORS[0]
+                    .0
+                    .parse::<wezterm_term::color::SrgbaTuple>()
+                    .map(|c| c.to_linear())
+                    .unwrap_or(fg)
+            });
+        let steps = FILLS
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                let i = COLORS.len() + k;
+                let a = f32::from(*f) / 100.;
+                let tinted = LinearRgba::with_components(preview.0, preview.1, preview.2, a);
+                let current = picker.is_current(i);
+                let selected = picker.selected() == Some(i);
+                let ring = if current || selected { fg.mul_alpha(0.85) } else { rule };
+                Element::new(&font, ElementContent::Text(format!("%{f}")))
+                    .item_type(UIItemType::SideTabColorChoice(i))
+                    .margin(BoxDimension {
+                        left: Dimension::Pixels(2.),
+                        right: Dimension::Pixels(2.),
+                        top: Dimension::Pixels(0.),
+                        bottom: Dimension::Pixels(0.),
+                    })
+                    .padding(pad(0.55, 0.55, 0.25, 0.25))
+                    .border(BoxDimension::new(Dimension::Pixels(if current { 2. } else { 1. })))
+                    .colors(ElementColors {
+                        border: BorderColor::new(ring),
+                        bg: tinted.into(),
+                        text: (if a >= 0.5 { white } else { fg }).into(),
+                    })
+                    .hover_colors(Some(ElementColors {
+                        border: BorderColor::new(fg.mul_alpha(0.85)),
+                        bg: tinted.into(),
+                        text: (if a >= 0.5 { white } else { fg }).into(),
+                    }))
+            })
+            .collect();
+
+        let remove_i = COLORS.len() + FILLS.len();
+        let remove_bg = if picker.selected() == Some(remove_i) { hover_bg } else { card_bg };
+        let remove = Element::new(&font, ElementContent::Text(format!("\u{f00d}  {}", crate::i18n::t("Rengi kaldır", "Remove color"))))
+            .item_type(UIItemType::SideTabColorChoice(remove_i))
+            .padding(pad(0.6, 0.6, 0.3, 0.3))
+            .colors(ElementColors {
+                border: BorderColor::new(remove_bg),
+                bg: remove_bg.into(),
+                text: fg.mul_alpha(0.8).into(),
+            })
+            .hover_colors(Some(ElementColors {
+                border: BorderColor::new(hover_bg),
+                bg: hover_bg.into(),
+                text: fg.into(),
+            }));
+
+        let default_i = remove_i + 1;
+        let default_bg = if picker.selected() == Some(default_i) { hover_bg } else { card_bg };
+        let make_default = Element::new(
+            &font,
+            ElementContent::Text(format!("\u{f067}  {}", crate::i18n::t("Yeni sekmelerde bu renk", "Use for new tabs"))),
+        )
+        .item_type(UIItemType::SideTabColorChoice(default_i))
+        .margin(BoxDimension {
+            left: Dimension::Pixels(4.),
+            right: Dimension::Pixels(0.),
+            top: Dimension::Pixels(0.),
+            bottom: Dimension::Pixels(0.),
+        })
+        .padding(pad(0.6, 0.6, 0.3, 0.3))
+        .colors(ElementColors {
+            border: BorderColor::new(default_bg),
+            bg: default_bg.into(),
+            text: fg.mul_alpha(0.8).into(),
+        })
+        .hover_colors(Some(ElementColors {
+            border: BorderColor::new(hover_bg),
+            bg: hover_bg.into(),
+            text: fg.into(),
+        }));
+
+        let rows = vec![
+            label(crate::i18n::t("Renk", "Color")),
+            Element::new(&font, ElementContent::Children(swatches)).display(DisplayType::Block),
+            label(crate::i18n::t("Doluluk", "Fill")),
+            Element::new(&font, ElementContent::Children(steps)).display(DisplayType::Block),
+            Element::new(&font, ElementContent::Children(vec![remove, make_default]))
+                .display(DisplayType::Block)
+                .margin(BoxDimension {
+                    left: Dimension::Cells(0.),
+                    right: Dimension::Cells(0.),
+                    top: Dimension::Pixels(8.),
+                    bottom: Dimension::Cells(0.),
+                })
+                .padding(BoxDimension {
+                    left: Dimension::Cells(0.),
+                    right: Dimension::Cells(0.),
+                    top: Dimension::Pixels(6.),
+                    bottom: Dimension::Cells(0.),
+                })
+                .border(BoxDimension {
+                    left: Dimension::Pixels(0.),
+                    right: Dimension::Pixels(0.),
+                    top: Dimension::Pixels(1.),
+                    bottom: Dimension::Pixels(0.),
+                })
+                .colors(ElementColors {
+                    border: BorderColor {
+                        left: card_bg,
+                        right: card_bg,
+                        top: rule,
+                        bottom: card_bg,
+                    },
+                    bg: card_bg.into(),
+                    text: fg.into(),
+                }),
+        ];
+        let card = Element::new(&font, ElementContent::Children(rows))
+            .display(DisplayType::Block)
+            .padding(pad(0.5, 0.5, 0.4, 0.5))
+            .colors(ElementColors {
+                border: BorderColor::new(card_bg),
+                bg: card_bg.into(),
+                text: fg.into(),
+            });
+
+        let win_w = self.dimensions.pixel_width as f32;
+        let win_h = self.dimensions.pixel_height as f32;
+        let mut computed = self.compute_element(
+            &LayoutContext {
+                height: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: win_h,
+                    pixel_cell: metrics.cell_size.height as f32,
+                },
+                width: DimensionContext {
+                    dpi: self.dimensions.dpi as f32,
+                    pixel_max: win_w,
+                    pixel_cell: metrics.cell_size.width as f32,
+                },
+                bounds: euclid::rect(0., 0., win_w, win_h),
+                metrics: &metrics,
+                gl_state: self.render_state.as_ref().unwrap(),
+                zindex: 40,
+            },
+            &card,
+        )?;
+        let (w, h) = (computed.bounds.width(), computed.bounds.height());
+        let x = picker.x.min(win_w - w - 6.).max(4.);
+        let y = picker.y.min(win_h - h - 6.).max(4.);
+        computed.translate(euclid::vec2(x, y));
+        let mut items = computed.ui_items();
+        let gl_state = self.render_state.as_ref().unwrap();
+        self.render_element(&computed, gl_state, None)?;
+        self.ui_items.append(&mut items);
+        Ok(())
     }
 
     /// The card shown next to a row after the mouse rests on it: name,
@@ -1178,7 +2027,12 @@ impl crate::TermWindow {
                 })
         };
         let wrap = 38;
-        let mut lines = vec![line(entry.plain_title.clone(), fg, 0.)];
+        let heading = if entry.icon.is_empty() {
+            entry.plain_title.clone()
+        } else {
+            format!("{}  {}", entry.icon, entry.plain_title)
+        };
+        let mut lines = vec![line(heading, fg, 0.)];
         for (i, part) in wrap_words(&entry.description, wrap).into_iter().take(4).enumerate() {
             lines.push(line(part, fg.mul_alpha(0.82), if i == 0 { 0.35 } else { 0. }));
         }
@@ -1211,7 +2065,6 @@ impl crate::TermWindow {
                 top: Dimension::Cells(0.6),
                 bottom: Dimension::Cells(0.6),
             })
-            .border_corners(Some(rounded(Dimension::Cells(0.6))))
             .colors(ElementColors {
                 border: BorderColor::new(card_bg),
                 bg: card_bg.into(),

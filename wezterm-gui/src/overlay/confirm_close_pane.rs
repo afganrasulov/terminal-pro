@@ -12,7 +12,7 @@ pub fn confirm_close_pane(
     mux_window_id: WindowId,
     window: ::window::Window,
 ) -> anyhow::Result<()> {
-    if confirm::run_confirmation("🛑 Bu panel kapatılsın mı?", &mut term)? {
+    if confirm::run_confirmation(crate::i18n::t("🛑 Bu panel kapatılsın mı?", "🛑 Close this pane?"), &mut term)? {
         promise::spawn::spawn_into_main_thread(async move {
             let mux = Mux::get();
             let tab = match mux.get_active_tab_for_window(mux_window_id) {
@@ -35,7 +35,7 @@ pub fn confirm_close_tab(
     window: ::window::Window,
 ) -> anyhow::Result<()> {
     if confirm::run_confirmation(
-        "🛑 Bu sekme ve içindeki paneller kapatılsın mı?",
+        crate::i18n::t("🛑 Bu sekme ve içindeki paneller kapatılsın mı?", "🛑 Close this tab and its panes?"),
         &mut term,
     )? {
         promise::spawn::spawn_into_main_thread(async move {
@@ -56,7 +56,7 @@ pub fn confirm_close_window(
     tab_id: TabId,
 ) -> anyhow::Result<()> {
     if confirm::run_confirmation(
-        "🛑 Bu pencere ve içindeki tüm sekmeler kapatılsın mı?",
+        crate::i18n::t("🛑 Bu pencere ve içindeki tüm sekmeler kapatılsın mı?", "🛑 Close this window and all its tabs?"),
         &mut term,
     )? {
         promise::spawn::spawn_into_main_thread(async move {
@@ -75,7 +75,7 @@ pub fn confirm_quit_program(
     window: ::window::Window,
     tab_id: TabId,
 ) -> anyhow::Result<()> {
-    if confirm::run_confirmation("🛑 Terminal Pro kapatılsın mı?", &mut term)? {
+    if confirm::run_confirmation(crate::i18n::t("🛑 Terminal Pro kapatılsın mı?", "🛑 Quit Terminal Pro?"), &mut term)? {
         promise::spawn::spawn_into_main_thread(async move {
             use ::window::{Connection, ConnectionOps};
             let con = Connection::get().expect("call on gui thread");

@@ -4,6 +4,7 @@
 -- Windows'ta ⌘ yerine Ctrl+Shift+Alt.
 
 local wezterm = require 'wezterm'
+local L = require('ayarlar.dil').t
 local act = wezterm.action
 local platform = require 'ayarlar.platform'
 local sekmeler = require 'ayarlar.sekmeler'
@@ -12,17 +13,17 @@ local M = {}
 
 -- Gruplu ikon listesi. İstediğin emojiyi "Kendi ikonunu yaz" ile de koyabilirsin.
 M.ikonlar = {
-  { 'Proje', { '🚀', '⭐', '🔥', '💡', '🎯', '🧪', '🛠', '📦', '🧩', '🏗' } },
-  { 'İş', { '💼', '💰', '📈', '🛒', '📣', '🤝', '📊', '🧾', '🏦', '📅' } },
-  { 'İçerik', { '🎬', '🎙', '📸', '✍️', '📚', '🎨', '🎵', '📝', '🖼', '📰' } },
-  { 'Teknik', { '🤖', '🧠', '🖥', '📱', '🌐', '🗄', '🔒', '⚙️', '🐳', '🦀' } },
-  { 'Renk', { '🔴', '🟠', '🟡', '🟢', '🔵', '🟣', '⚫', '⚪', '🟤', '💎' } },
+  { L('Proje', 'Project'), { '🚀', '⭐', '🔥', '💡', '🎯', '🧪', '🛠', '📦', '🧩', '🏗' } },
+  { L('İş', 'Work'), { '💼', '💰', '📈', '🛒', '📣', '🤝', '📊', '🧾', '🏦', '📅' } },
+  { L('İçerik', 'Content'), { '🎬', '🎙', '📸', '✍️', '📚', '🎨', '🎵', '📝', '🖼', '📰' } },
+  { L('Teknik', 'Tech'), { '🤖', '🧠', '🖥', '📱', '🌐', '🗄', '🔒', '⚙️', '🐳', '🦀' } },
+  { L('Renk', 'Color'), { '🔴', '🟠', '🟡', '🟢', '🔵', '🟣', '⚫', '⚪', '🟤', '💎' } },
 }
 
 local function ikon_sec(window, pane)
   local secenekler = {
-    { id = '__yaz', label = '✏️  Kendi ikonunu yaz (herhangi bir emoji)' },
-    { id = '__sil', label = '✕  İkonu kaldır' },
+    { id = '__yaz', label = L('✏️  Kendi ikonunu yaz (herhangi bir emoji)', '✏️  Type your own icon (any emoji)') },
+    { id = '__sil', label = L('✕  İkonu kaldır', '✕  Remove icon') },
   }
   for _, grup in ipairs(M.ikonlar) do
     for _, ikon in ipairs(grup[2]) do
@@ -30,9 +31,9 @@ local function ikon_sec(window, pane)
     end
   end
   window:perform_action(act.InputSelector {
-    title = 'Sekme ikonu',
-    description = 'İkon seç, Enter. Yazarak ara (ör. "iş"), Esc vazgeç.',
-    fuzzy_description = 'Ara: ',
+    title = L('Sekme ikonu', 'Tab icon'),
+    description = L('İkon seç, Enter. Yazarak ara (ör. "iş"), Esc vazgeç.', 'Pick an icon, Enter. Type to search, Esc to cancel.'),
+    fuzzy_description = L('Ara: ', 'Search: '),
     choices = secenekler,
     fuzzy = true,
     action = wezterm.action_callback(function(w, p, id)
@@ -41,7 +42,7 @@ local function ikon_sec(window, pane)
         sekmeler.degisken_koy(p, 'sekme_ikon', '')
       elseif id == '__yaz' then
         w:perform_action(act.PromptInputLine {
-          description = 'İkon (bir emoji ya da karakter):',
+          description = L('İkon (bir emoji ya da karakter):', 'Icon (an emoji or a character):'),
           action = wezterm.action_callback(function(_, p2, satir)
             if satir then sekmeler.degisken_koy(p2, 'sekme_ikon', satir) end
           end),
@@ -87,16 +88,16 @@ end
 
 -- Sekme rengi (iTerm'deki sekme rengi gibi). `sekme` komutunun paletiyle aynı.
 M.renkler = {
-  { '#4682dc', '🔵  Mavi' }, { '#3caa6e', '🟢  Yeşil' }, { '#d7783c', '🟠  Turuncu' },
-  { '#aa64d2', '🟣  Mor' }, { '#d25064', '🔴  Kırmızı' }, { '#32aab4', '🩵  Turkuaz' },
-  { '#c8a532', '🟡  Sarı' }, { '#788296', '⚪  Gri' },
+  { '#4682dc', L('🔵  Mavi', '🔵  Blue') }, { '#3caa6e', L('🟢  Yeşil', '🟢  Green') }, { '#d7783c', L('🟠  Turuncu', '🟠  Orange') },
+  { '#aa64d2', L('🟣  Mor', '🟣  Purple') }, { '#d25064', L('🔴  Kırmızı', '🔴  Red') }, { '#32aab4', L('🩵  Turkuaz', '🩵  Teal') },
+  { '#c8a532', L('🟡  Sarı', '🟡  Yellow') }, { '#788296', L('⚪  Gri', '⚪  Gray') },
 }
 
 local function renk_sec(window, pane)
-  local secenekler = { { id = '', label = '✕   Rengi kaldır' } }
+  local secenekler = { { id = '', label = L('✕   Rengi kaldır', '✕   Remove color') } }
   for _, r in ipairs(M.renkler) do table.insert(secenekler, { id = r[1], label = r[2] }) end
   window:perform_action(act.InputSelector {
-    title = 'Sekme rengi',
+    title = L('Sekme rengi', 'Tab color'),
     choices = secenekler,
     action = wezterm.action_callback(function(_, p, id)
       if id ~= nil then sekmeler.degisken_koy(p, 'sekme_renk', id) end
@@ -107,8 +108,8 @@ end
 local function aciklama_yaz(window, pane)
   local simdiki = (pane:get_user_vars() or {}).sekme_aciklama or ''
   window:perform_action(act.PromptInputLine {
-    description = 'Sekme açıklaması (boş bırak: kaldır)'
-      .. (simdiki ~= '' and ('\nŞu an: ' .. simdiki) or ''),
+    description = L('Sekme açıklaması (boş bırak: kaldır)', 'Tab description (leave empty to remove)')
+      .. (simdiki ~= '' and (L('\nŞu an: ', '\nNow: ') .. simdiki) or ''),
     action = wezterm.action_callback(function(_, p, satir)
       if satir then sekmeler.degisken_koy(p, 'sekme_aciklama', satir) end
     end),
@@ -172,15 +173,15 @@ end
 
 local function arkaplan_menusu(window, pane)
   local a = arkaplan_oku()
-  local secenekler = { { id = 'sec', label = '🖼   Görsel seç…' } }
+  local secenekler = { { id = 'sec', label = L('🖼   Görsel seç…', '🖼   Choose image…') } }
   if a then
-    table.insert(secenekler, { id = 'koyu', label = '🌑   Daha koyu (yazı daha okunur)' })
-    table.insert(secenekler, { id = 'acik', label = '🌕   Daha açık (görsel daha belirgin)' })
-    table.insert(secenekler, { id = 'kaldir', label = '✕    Arka planı kaldır' })
+    table.insert(secenekler, { id = 'koyu', label = L('🌑   Daha koyu (yazı daha okunur)', '🌑   Darker (text easier to read)') })
+    table.insert(secenekler, { id = 'acik', label = L('🌕   Daha açık (görsel daha belirgin)', '🌕   Lighter (image more visible)') })
+    table.insert(secenekler, { id = 'kaldir', label = L('✕    Arka planı kaldır', '✕    Remove background') })
   end
   window:perform_action(act.InputSelector {
-    title = 'Arka plan',
-    description = a and ('Şu an: ' .. (a.yol:match('[^/\\]+$') or a.yol) .. string.format('  ·  karartma %%%d', math.floor(a.karartma * 100 + 0.5)))
+    title = L('Arka plan', 'Background'),
+    description = a and (L('Şu an: ', 'Now: ') .. (a.yol:match('[^/\\]+$') or a.yol) .. string.format(L('  ·  karartma %%%d', '  ·  dimmed %%%d'), math.floor(a.karartma * 100 + 0.5)))
       or 'Uygulamanın arkasına istediğin görseli koy.',
     choices = secenekler,
     action = wezterm.action_callback(function(_, _, id)
@@ -245,6 +246,12 @@ function M.uygula(config)
     { key = 'e', mods = AS, action = wezterm.action_callback(aciklama_yaz) },
     { key = 'b', mods = AS, action = wezterm.action_callback(arkaplan_menusu) },
   } do table.insert(config.keys, k) end
+  -- Üst çubuktaki panel düğmesi: sekme panelini bu pencerede gizler ya da gösterir.
+  wezterm.on('side-tab-toggle', function(window)
+    local o = window:get_config_overrides() or {}
+    o.side_tab_bar_collapsed = not o.side_tab_bar_collapsed or nil
+    window:set_config_overrides(o)
+  end)
   -- Sol paneldeki sağ tık menüsünden gelenler.
   wezterm.on('side-tab-icon', function(window, pane) ikon_sec(window, pane) end)
   wezterm.on('side-tab-color', function(window, pane) renk_sec(window, pane) end)
@@ -254,7 +261,7 @@ function M.uygula(config)
   wezterm.on('settings-closed-tabs', function(window, pane) require('ayarlar.oturum').gecmis(window, pane) end)
   wezterm.on('settings-undo-close', function(window, pane) require('ayarlar.oturum').geri_al(window, pane) end)
   wezterm.on('settings-workspaces', function(window, pane)
-    window:perform_action(act.ShowLauncherArgs { flags = 'FUZZY|WORKSPACES', title = 'Çalışma alanı' }, pane)
+    window:perform_action(act.ShowLauncherArgs { flags = 'FUZZY|WORKSPACES', title = L('Çalışma alanı', 'Workspace') }, pane)
   end)
   wezterm.on('settings-open-config', function()
     local yol = wezterm.config_dir .. (platform.windows and '\\kisisel.lua' or '/kisisel.lua')

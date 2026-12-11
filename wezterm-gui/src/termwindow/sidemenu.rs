@@ -26,14 +26,14 @@ pub enum MenuAction {
 impl MenuAction {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Edit => "Başlık ve açıklama",
-            Self::Icon => "İkon seç",
-            Self::Color => "Renk seç",
-            Self::OpenFolder => "Klasörü aç",
-            Self::NewTabHere => "Bu klasörde yeni sekme",
-            Self::CopyPath => "Klasör yolunu kopyala",
-            Self::ParkClaude => "Claude'u park et (RAM)",
-            Self::Close => "Sekmeyi kapat",
+            Self::Edit => crate::i18n::t("Başlık ve açıklama", "Title and description"),
+            Self::Icon => crate::i18n::t("İkon seç", "Choose icon"),
+            Self::Color => crate::i18n::t("Renk seç", "Choose color"),
+            Self::OpenFolder => crate::i18n::t("Klasörü aç", "Open folder"),
+            Self::NewTabHere => crate::i18n::t("Bu klasörde yeni sekme", "New tab in this folder"),
+            Self::CopyPath => crate::i18n::t("Klasör yolunu kopyala", "Copy folder path"),
+            Self::ParkClaude => crate::i18n::t("Claude'u park et (RAM)", "Park Claude (RAM)"),
+            Self::Close => crate::i18n::t("Sekmeyi kapat", "Close tab"),
         }
     }
 

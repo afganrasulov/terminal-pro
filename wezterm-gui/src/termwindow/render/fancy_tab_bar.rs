@@ -1,7 +1,6 @@
 use crate::customglyph::*;
 use crate::tabbar::{TabBarItem, TabEntry};
 use crate::termwindow::box_model::*;
-use crate::termwindow::render::corners::*;
 
 use crate::termwindow::render::window_buttons::window_button_element;
 use crate::termwindow::{UIItem, UIItemType};
@@ -49,6 +48,9 @@ const PLUS_BUTTON: &[Poly] = &[
         style: PolyStyle::Outline,
     },
 ];
+
+/// Width kept free at the right of the top bar for the gear and − +, in title-font cells.
+const TOP_BUTTONS_CELLS: f32 = 8.;
 
 impl crate::TermWindow {
     pub fn invalidate_fancy_tab_bar(&mut self) {
@@ -204,37 +206,6 @@ impl crate::TermWindow {
                         bottom: Dimension::Cells(0.25),
                     })
                     .border(BoxDimension::new(Dimension::Pixels(1.)))
-                    .border_corners(Some(if is_bottom {
-                        Corners {
-                            top_left: SizedPoly::none(),
-                            top_right: SizedPoly::none(),
-                            bottom_left: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: BOTTOM_LEFT_ROUNDED_CORNER,
-                            },
-                            bottom_right: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: BOTTOM_RIGHT_ROUNDED_CORNER,
-                            },
-                        }
-                    } else {
-                        Corners {
-                            top_left: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: TOP_LEFT_ROUNDED_CORNER,
-                            },
-                            top_right: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: TOP_RIGHT_ROUNDED_CORNER,
-                            },
-                            bottom_left: SizedPoly::none(),
-                            bottom_right: SizedPoly::none(),
-                        }
-                    }))
                     .colors(ElementColors {
                         border: BorderColor::new(
                             bg_color
@@ -275,53 +246,6 @@ impl crate::TermWindow {
                         bottom: Dimension::Cells(0.25),
                     })
                     .border(BoxDimension::new(Dimension::Pixels(1.)))
-                    .border_corners(Some(if is_bottom {
-                        Corners {
-                            top_left: SizedPoly {
-                                width: Dimension::Cells(0.),
-                                height: Dimension::Cells(0.33),
-                                poly: &[],
-                            },
-                            top_right: SizedPoly {
-                                width: Dimension::Cells(0.),
-                                height: Dimension::Cells(0.33),
-                                poly: &[],
-                            },
-                            bottom_left: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: BOTTOM_LEFT_ROUNDED_CORNER,
-                            },
-                            bottom_right: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: BOTTOM_RIGHT_ROUNDED_CORNER,
-                            },
-                        }
-                    } else {
-                        Corners {
-                            top_left: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: TOP_LEFT_ROUNDED_CORNER,
-                            },
-                            top_right: SizedPoly {
-                                width: Dimension::Cells(0.5),
-                                height: Dimension::Cells(0.5),
-                                poly: TOP_RIGHT_ROUNDED_CORNER,
-                            },
-                            bottom_left: SizedPoly {
-                                width: Dimension::Cells(0.),
-                                height: Dimension::Cells(0.33),
-                                poly: &[],
-                            },
-                            bottom_right: SizedPoly {
-                                width: Dimension::Cells(0.),
-                                height: Dimension::Cells(0.33),
-                                poly: &[],
-                            },
-                        }
-                    }))
                     .colors({
                         let inactive_tab = colors.inactive_tab();
                         let bg = bg_color
@@ -476,9 +400,17 @@ impl crate::TermWindow {
                 })
                 .zindex(1),
         );
+        // Room at the right end for the gear and the − + buttons drawn there.
+        let buttons = if self.side_panel_configured() { TOP_BUTTONS_CELLS } else { 0. };
         children.push(
             Element::new(&font, ElementContent::Children(right_eles))
                 .colors(inner_colors.clone())
+                .padding(BoxDimension {
+                    left: Dimension::Cells(0.),
+                    right: Dimension::Cells(buttons),
+                    top: Dimension::Cells(0.),
+                    bottom: Dimension::Cells(0.),
+                })
                 .float(Float::Right),
         );
 

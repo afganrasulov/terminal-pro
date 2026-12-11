@@ -11,6 +11,7 @@ use termwiz::escape::parser::Parser;
 use termwiz::escape::{Action, ControlCode, CSI};
 use termwiz::surface::SEQ_ZERO;
 use termwiz_funcs::{format_as_escapes, FormatColor, FormatItem};
+use wezterm_term::color::SrgbaTuple;
 use wezterm_term::{Line, Progress};
 use window::{IntegratedTitleButton, IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 
@@ -531,7 +532,14 @@ impl TabBarState {
             Self::integrated_title_buttons(mouse_x, &mut x, config, &mut items, &mut line, &colors);
         }
 
-        let left_status_line = parse_status_text(left_status, black_cell.attrs().clone());
+        // The fancy bar paints its own background behind the status text;
+        // painting it again per cell would darken a translucent bar.
+        let status_attrs = if config.use_fancy_tab_bar {
+            CellAttributes::default()
+        } else {
+            black_cell.attrs().clone()
+        };
+        let left_status_line = parse_status_text(left_status, status_attrs.clone());
         if left_status_line.len() > 0 {
             items.push(TabEntry {
                 item: TabBarItem::LeftStatus,
@@ -671,7 +679,7 @@ impl TabBarState {
 
         let status_space_available = title_width.saturating_sub(x);
 
-        let mut right_status_line = parse_status_text(right_status, black_cell.attrs().clone());
+        let mut right_status_line = parse_status_text(right_status, status_attrs.clone());
         items.push(TabEntry {
             item: TabBarItem::RightStatus,
             title: right_status_line.clone(),
@@ -845,6 +853,78 @@ pub struct SideTabEntry {
     pub folder: Option<String>,
     /// Last use carried over from a previous run (user var `sekme_son`, unix seconds).
     pub saved_last_used: Option<u64>,
+    /// The tab color (user var `sekme_renk`) and how full the row is painted,
+    /// 0 to 1 (user var `sekme_renk_doluluk`, a percentage; 10% when unset).
+    pub color: Option<(SrgbaTuple, f32)>,
+    /// The icon the user picked (user var `sekme_ikon`), empty when none.
+    pub icon: String,
+    /// A program in the tab reports that it is working: a progress report
+    /// (OSC 9;4) or a spinner at the start of the pane title, as Claude Code does.
+    pub busy: bool,
+    /// Working / done, kept across updates by the window.
+    pub work: TabWork,
+}
+
+/// What a tab's program is doing, as shown under its name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabWork {
+    #[default]
+    Idle,
+    Working,
+    /// Finished; `seen` once the tab has been open since then.
+    Done { seen: bool },
+}
+
+/// The next work state of a tab. "Done" stays until the tab has been open and
+/// is then left, so a result finished in the background is not missed.
+pub fn next_tab_work(prev: TabWork, busy: bool, active: bool) -> TabWork {
+    match (prev, busy) {
+        (_, true) => TabWork::Working,
+        (TabWork::Working, false) => TabWork::Done { seen: active },
+        (TabWork::Done { seen: false }, false) if active => TabWork::Done { seen: true },
+        (TabWork::Done { seen: true }, false) if !active => TabWork::Idle,
+        (other, false) => other,
+    }
+}
+
+/// Whether a pane title starts with a spinner frame (braille dots), the way
+/// Claude Code and other tools show they are working.
+pub fn title_shows_spinner(title: &str) -> bool {
+    title
+        .trim_start()
+        .chars()
+        .next()
+        .is_some_and(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+}
+
+/// How strongly a colored row is painted when no fill was chosen.
+pub const DEFAULT_TAB_FILL: f32 = 0.1;
+
+/// Value of `sekme_renk` for a tab the user made plain on purpose.
+pub const NO_TAB_COLOR: &str = "yok";
+
+/// The color new tabs get, from `side_tab_bar_default_color` / `_fill`.
+pub fn side_tab_default_color(config: &ConfigHandle) -> Option<(SrgbaTuple, f32)> {
+    let color: SrgbaTuple = config.side_tab_bar_default_color?.into();
+    let fill = config
+        .side_tab_bar_default_fill
+        .map_or(DEFAULT_TAB_FILL, |f| f.clamp(0., 1.));
+    Some((color, fill))
+}
+
+/// `#rrggbb` for a color.
+pub fn hex_color(c: SrgbaTuple) -> String {
+    let (r, g, b, _) = c.to_srgb_u8();
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Reads the tab color user vars: `#rrggbb` and a fill percentage.
+pub fn side_tab_color(color: Option<&String>, fill: Option<&String>) -> Option<(SrgbaTuple, f32)> {
+    let color: SrgbaTuple = color?.trim().parse().ok()?;
+    let fill = fill
+        .and_then(|f| f.trim().trim_end_matches('%').parse::<f32>().ok())
+        .map_or(DEFAULT_TAB_FILL, |f| (f / 100.).clamp(0., 1.));
+    Some((color, fill))
 }
 
 fn pane_folder(pane_id: mux::pane::PaneId) -> Option<String> {
@@ -880,6 +960,9 @@ pub fn side_tab_entries(
             let mut description = String::new();
             let mut folder = None;
             let mut saved_last_used = None;
+            let mut color = None;
+            let mut icon = String::new();
+            let mut busy = false;
             let mut name = tab.tab_title.clone();
             if let Some(pane) = &tab.active_pane {
                 if name.is_empty() {
@@ -901,6 +984,21 @@ pub fn side_tab_entries(
                     .get("sekme_son")
                     .and_then(|v| v.trim().parse().ok());
                 folder = pane_folder(pane.pane_id);
+                icon = pane
+                    .user_vars
+                    .get("sekme_ikon")
+                    .map(|v| v.trim().to_string())
+                    .unwrap_or_default();
+                busy = !matches!(pane.progress, Progress::None) || title_shows_spinner(&pane.title);
+                color = match pane.user_vars.get("sekme_renk").map(|v| v.trim()) {
+                    // Chosen "no color": stays plain even with a default color.
+                    Some(NO_TAB_COLOR) => None,
+                    Some(v) if !v.is_empty() => side_tab_color(
+                        pane.user_vars.get("sekme_renk"),
+                        pane.user_vars.get("sekme_renk_doluluk"),
+                    ),
+                    _ => side_tab_default_color(config),
+                };
             }
             let plain_title = line
                 .as_str()
@@ -920,6 +1018,10 @@ pub fn side_tab_entries(
                 description,
                 folder,
                 saved_last_used,
+                color,
+                icon,
+                busy,
+                work: TabWork::Idle,
             }
         })
         .collect()
@@ -967,12 +1069,21 @@ pub fn side_tab_sort_recent(
 /// "Şu an açık", "5 dakika önce", "3 gündür kullanılmıyor" … for the hover card.
 pub fn side_tab_age_text(active: bool, last_used: Option<u64>, now: u64) -> String {
     if active {
-        return "Şu an açık".to_string();
+        return crate::i18n::t("Şu an açık", "Open now").to_string();
     }
     let Some(used) = last_used else {
-        return "Bu oturumda henüz açılmadı".to_string();
+        return crate::i18n::t("Bu oturumda henüz açılmadı", "Not opened yet this session").to_string();
     };
     let secs = now.saturating_sub(used);
+    if crate::i18n::english() {
+        return match secs {
+            0..=59 => "Used just now".to_string(),
+            60..=3599 => format!("Used {} min ago", secs / 60),
+            3600..=86_399 => format!("Used {} h ago", secs / 3600),
+            86_400..=172_799 => "Unused since yesterday".to_string(),
+            _ => format!("Unused for {} days", secs / 86_400),
+        };
+    }
     match secs {
         0..=59 => "Az önce kullanıldı".to_string(),
         60..=3599 => format!("{} dakika önce kullanıldı", secs / 60),
@@ -1053,6 +1164,47 @@ mod side_tab_tests {
     }
 
     #[test]
+    fn work_state_shows_done_until_seen_and_left() {
+        use super::{next_tab_work, TabWork::*};
+        // Finished in the background: done until opened and then left.
+        let s = next_tab_work(Idle, true, false);
+        assert_eq!(s, Working);
+        let s = next_tab_work(s, false, false);
+        assert_eq!(s, Done { seen: false });
+        assert_eq!(next_tab_work(s, false, false), Done { seen: false });
+        let s = next_tab_work(s, false, true);
+        assert_eq!(s, Done { seen: true });
+        assert_eq!(next_tab_work(s, false, true), Done { seen: true });
+        assert_eq!(next_tab_work(s, false, false), Idle);
+        // Finished while open: done until left.
+        assert_eq!(next_tab_work(Working, false, true), Done { seen: true });
+        // New work replaces done.
+        assert_eq!(next_tab_work(Done { seen: false }, true, false), Working);
+    }
+
+    #[test]
+    fn spinner_titles() {
+        use super::title_shows_spinner;
+        assert!(title_shows_spinner("⠂ Fixing tests"));
+        assert!(title_shows_spinner("⠐ Fixing tests"));
+        assert!(!title_shows_spinner("✳ Fixing tests"));
+        assert!(!title_shows_spinner("zsh"));
+        assert!(!title_shows_spinner("⠀ blank braille"));
+    }
+
+    #[test]
+    fn tab_color_and_fill() {
+        use super::side_tab_color;
+        let c = |v: &str| Some(v.to_string());
+        let (_, fill) = side_tab_color(c("#d7783c").as_ref(), None).unwrap();
+        assert_eq!(fill, super::DEFAULT_TAB_FILL);
+        let (_, fill) = side_tab_color(c("#d7783c").as_ref(), c("40").as_ref()).unwrap();
+        assert!((fill - 0.4).abs() < 1e-6);
+        assert!(side_tab_color(c("").as_ref(), c("40").as_ref()).is_none());
+        assert!(side_tab_color(None, None).is_none());
+    }
+
+    #[test]
     fn recent_first() {
         use super::{side_tab_sort_recent, SideTabEntry};
         let entry = |tab_idx: usize, active: bool, saved: Option<u64>| SideTabEntry {
@@ -1067,6 +1219,10 @@ mod side_tab_tests {
             description: String::new(),
             folder: None,
             saved_last_used: saved,
+            color: None,
+            icon: String::new(),
+            busy: false,
+            work: Default::default(),
         };
         let mut list = vec![entry(0, false, Some(10)), entry(1, false, None), entry(2, true, None), entry(3, false, Some(5))];
         let mut live = std::collections::HashMap::new();

@@ -44,7 +44,7 @@ zsh terminal-pro/derle.sh --kur    # /Applications/Terminal Pro.app olarak kurar
 - **Kapatılan sekmeler geçmişi (⌘Y):** yanlışlıkla kapattıklarının listesi (ne zaman kapandı, hangi klasör, Claude konuşması var mı). Seç, kaldığın yerden açılsın. Uygulama kapanınca da kalır, son 50 sekme.
 - **Claude park (RAM):** 6 saat boşta kalan Claude `/exit` ile kapanır, sekme açık kalır, devam komutu yazılır. Boş bellek %15'in altına inerse 30 dakika boşta kalanlar da park edilir. Mac ve Windows'ta aynı.
 - **Sekmeye ikon (⌘⇧I) ve açıklama (⌘⇧E).**
-- **Tema:** Ayarlar (⌘,) → Görünüm → Tema… Seçtiğin an uygulanır. "Yeni tema oluştur…" şu anki temanın kopyasını `~/.wezterm-temalar/` klasörüne yazar ve açar; renkleri değiştirip kaydedince pencere hemen güncellenir. O klasördeki her tema seçicide görünür, paket güncellemesinde silinmez.
+- **Tema:** Ayarlar (⌘,) → Görünüm → Tema… Seçtiğin an uygulanır. **macOS** teması Mac’in açık-koyu moduna uyar, Sistem Ayarları’ndaki vurgu rengini ve SF Mono’yu kullanır; sekme paneli buzlu cam, terminal düz, aralarında ince çizgi ve yumuşak gölge var ("Saydamlığı azalt" açıksa düz görünür). "Yeni tema oluştur…" şu anki temanın kopyasını `~/.wezterm-temalar/` klasörüne yazar ve açar; renkleri değiştirip kaydedince pencere hemen güncellenir. O klasördeki her tema seçicide görünür, paket güncellemesinde silinmez.
 - **Arka plan görseli (⌘⇧B):** istediğin görseli seç; koyuluğunu aynı menüden ayarla.
 
 - **Panel genişliği:** `kisisel.lua` içinde `require('ayarlar.sekmeler').yan_paneli_ac(config, '300pt')`.

@@ -44,6 +44,7 @@ pub enum SettingAction {
     ParkClaude,
     AutoPark,
     OpenConfig,
+    Language,
 }
 
 /// A two-state setting: shown with an on/off pill instead of a shortcut.
@@ -57,7 +58,8 @@ pub enum Toggle {
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
     pub glyph: &'static str,
-    pub label: &'static str,
+    /// Turkish and English.
+    pub label: Tx,
     /// Shortcut on macOS and on Windows/Linux; empty when there is none.
     pub mac: &'static str,
     pub other: &'static str,
@@ -66,14 +68,22 @@ pub struct Row {
 
 pub struct Section {
     pub glyph: &'static str,
-    pub title: &'static str,
-    pub hint: &'static str,
+    pub title: Tx,
+    pub hint: Tx,
     pub rows: &'static [Row],
+}
+
+/// A text in Turkish and English; see `crate::i18n`.
+pub type Tx = (&'static str, &'static str);
+
+/// The text of a pair in the chosen language.
+pub fn tx(text: Tx) -> &'static str {
+    crate::i18n::t(text.0, text.1)
 }
 
 const fn row(
     glyph: &'static str,
-    label: &'static str,
+    label: Tx,
     mac: &'static str,
     other: &'static str,
     action: SettingAction,
@@ -92,69 +102,70 @@ use SettingAction as A;
 pub const SECTIONS: &[Section] = &[
     Section {
         glyph: "\u{f1fc}",
-        title: "Görünüm",
-        hint: "Tema, arka plan, yazı boyutu",
+        title: ("Görünüm", "Appearance"),
+        hint: ("Tema, arka plan, yazı boyutu", "Theme, background, text size"),
         rows: &[
-            row("\u{f042}", "Tema…", "", "", A::Theme),
-            row("\u{f03e}", "Arka plan görseli…", "⌘⇧B", "Ctrl+Shift+B", A::Background),
-            row("\u{f00e}", "Yazıyı büyüt", "⌘ +", "Ctrl +", A::FontBigger),
-            row("\u{f010}", "Yazıyı küçült", "⌘ −", "Ctrl −", A::FontSmaller),
-            row("\u{f0e2}", "Yazı boyutunu sıfırla", "⌘0", "Ctrl+0", A::FontReset),
-            row("\u{f065}", "Tam ekran", "⌃⌘F", "Alt+Enter", A::FullScreen),
+            row("\u{f042}", ("Tema…", "Theme…"), "", "", A::Theme),
+            row("\u{f1ab}", ("Dil", "Language"), "", "", A::Language),
+            row("\u{f03e}", ("Arka plan görseli…", "Background image…"), "⌘⇧B", "Ctrl+Shift+B", A::Background),
+            row("\u{f00e}", ("Yazıyı büyüt", "Bigger text"), "⌘ +", "Ctrl +", A::FontBigger),
+            row("\u{f010}", ("Yazıyı küçült", "Smaller text"), "⌘ −", "Ctrl −", A::FontSmaller),
+            row("\u{f0e2}", ("Yazı boyutunu sıfırla", "Reset text size"), "⌘0", "Ctrl+0", A::FontReset),
+            row("\u{f065}", ("Tam ekran", "Full screen"), "⌃⌘F", "Alt+Enter", A::FullScreen),
         ],
     },
     Section {
         glyph: "\u{f0ca}",
-        title: "Sekmeler",
-        hint: "Bulma, düzenleme, sıralama",
+        title: ("Sekmeler", "Tabs"),
+        hint: ("Bulma, düzenleme, sıralama", "Finding, editing, ordering"),
         rows: &[
-            row("\u{f002}", "Sekme ara", "⌘P", "Ctrl+Shift+P", A::TabSearch),
-            row("\u{f067}", "Yeni sekme", "⌘T", "Ctrl+Shift+T", A::NewTab),
-            row("\u{f0e2}", "Kapatılan sekmeyi geri aç", "⌘⇧T", "Ctrl+Shift+Alt+T", A::UndoClose),
-            row("\u{f1da}", "Kapatılan sekmeler (geçmiş)…", "⌘Y", "Ctrl+Shift+Y", A::ClosedTabs),
-            row("\u{f044}", "Başlık ve açıklama", "⌘⇧R", "Ctrl+Shift+R", A::EditTab),
-            row("\u{f118}", "İkon seç", "⌘⇧I", "Ctrl+Shift+I", A::TabIcon),
-            row("\u{f1fc}", "Renk seç", "", "", A::TabColor),
-            row("\u{f160}", "En son kullanılan üstte", "", "", A::RecentFirst),
-            row("\u{f0d0}", "Yumuşak geçişler", "", "", A::Animations),
+            row("\u{f002}", ("Sekme ara", "Search tabs"), "⌘P", "Ctrl+Shift+P", A::TabSearch),
+            row("\u{f067}", ("Yeni sekme", "New tab"), "⌘T", "Ctrl+Shift+T", A::NewTab),
+            row("\u{f0e2}", ("Kapatılan sekmeyi geri aç", "Reopen closed tab"), "⌘⇧T", "Ctrl+Shift+Alt+T", A::UndoClose),
+            row("\u{f1da}", ("Kapatılan sekmeler (geçmiş)…", "Closed tabs (history)…"), "⌘Y", "Ctrl+Shift+Y", A::ClosedTabs),
+            row("\u{f044}", ("Başlık ve açıklama", "Title and description"), "⌘⇧R", "Ctrl+Shift+R", A::EditTab),
+            row("\u{f118}", ("İkon seç", "Choose icon"), "⌘⇧I", "Ctrl+Shift+I", A::TabIcon),
+            row("\u{f1fc}", ("Renk seç", "Choose color"), "", "", A::TabColor),
+            row("\u{f160}", ("En son kullanılan üstte", "Most recent on top"), "", "", A::RecentFirst),
+            row("\u{f0d0}", ("Yumuşak geçişler", "Smooth motion"), "", "", A::Animations),
         ],
     },
     Section {
         glyph: "\u{f0db}",
-        title: "Bölme",
-        hint: "Bir sekmede yan yana çalış",
+        title: ("Bölme", "Split"),
+        hint: ("Bir sekmede yan yana çalış", "Work side by side in one tab"),
         rows: &[
-            row("\u{f0db}", "Yan yana böl", "⌘D", "Ctrl+Shift+D", A::SplitRight),
-            row("\u{f0c9}", "Alta böl", "⌘⇧D", "Ctrl+Shift+Alt+D", A::SplitDown),
-            row("\u{f065}", "Paneli büyüt / geri al", "⌘⇧↩", "Ctrl+Shift+Enter", A::ZoomPane),
+            row("\u{f0db}", ("Yan yana böl", "Split right"), "⌘D", "Ctrl+Shift+D", A::SplitRight),
+            row("\u{f0c9}", ("Alta böl", "Split down"), "⌘⇧D", "Ctrl+Shift+Alt+D", A::SplitDown),
+            row("\u{f065}", ("Paneli büyüt / geri al", "Zoom pane / restore"), "⌘⇧↩", "Ctrl+Shift+Enter", A::ZoomPane),
         ],
     },
     Section {
         glyph: "\u{f120}",
-        title: "Terminal",
-        hint: "Arama, temizleme, komutlar",
+        title: ("Terminal", "Terminal"),
+        hint: ("Arama, temizleme, komutlar", "Search, clear, commands"),
         rows: &[
-            row("\u{f12d}", "Ekranı temizle", "⌘K", "Ctrl+Shift+K", A::Clear),
-            row("\u{f002}", "Metinde ara", "⌘F", "Ctrl+Shift+F", A::Find),
-            row("\u{f245}", "Hızlı seç (yol, link, hash)", "⌘⇧Space", "Ctrl+Shift+Space", A::QuickSelect),
-            row("\u{f24d}", "Çalışma alanları", "⌘⇧S", "Ctrl+Shift+S", A::Workspaces),
-            row("\u{f120}", "Tüm komutlar", "⌘⇧P", "Ctrl+Shift+Alt+P", A::Commands),
+            row("\u{f12d}", ("Ekranı temizle", "Clear screen"), "⌘K", "Ctrl+Shift+K", A::Clear),
+            row("\u{f002}", ("Metinde ara", "Find in text"), "⌘F", "Ctrl+Shift+F", A::Find),
+            row("\u{f245}", ("Hızlı seç (yol, link, hash)", "Quick select (path, link, hash)"), "⌘⇧Space", "Ctrl+Shift+Space", A::QuickSelect),
+            row("\u{f24d}", ("Çalışma alanları", "Workspaces"), "⌘⇧S", "Ctrl+Shift+S", A::Workspaces),
+            row("\u{f120}", ("Tüm komutlar", "All commands"), "⌘⇧P", "Ctrl+Shift+Alt+P", A::Commands),
         ],
     },
     Section {
         glyph: "\u{f186}",
-        title: "Claude ve bellek",
-        hint: "Boşta kalan Claude'u uyut",
+        title: ("Claude ve bellek", "Claude and memory"),
+        hint: ("Boşta kalan Claude'u uyut", "Put idle Claude to sleep"),
         rows: &[
-            row("\u{f186}", "Bu sekmedeki Claude'u park et", "", "", A::ParkClaude),
-            row("\u{f017}", "Boştakileri kendiliğinden park et", "", "", A::AutoPark),
+            row("\u{f186}", ("Bu sekmedeki Claude'u park et", "Park Claude in this tab"), "", "", A::ParkClaude),
+            row("\u{f017}", ("Boştakileri kendiliğinden park et", "Park idle ones automatically"), "", "", A::AutoPark),
         ],
     },
     Section {
         glyph: "\u{f013}",
-        title: "Gelişmiş",
-        hint: "Kendi ayar dosyan",
-        rows: &[row("\u{f15c}", "Kişisel ayar dosyasını aç", "", "", A::OpenConfig)],
+        title: ("Gelişmiş", "Advanced"),
+        hint: ("Kendi ayar dosyan", "Your own settings file"),
+        rows: &[row("\u{f15c}", ("Kişisel ayar dosyasını aç", "Open personal settings file"), "", "", A::OpenConfig)],
     },
 ];
 
@@ -205,6 +216,7 @@ impl SettingAction {
             A::Workspaces => "settings-workspaces",
             A::ParkClaude => "side-tab-park",
             A::OpenConfig => "settings-open-config",
+            A::Language => "settings-language",
             A::RecentFirst => "settings-toggle-recent-first",
             A::Animations => "settings-toggle-animations",
             A::AutoPark => "settings-toggle-auto-park",
@@ -321,12 +333,12 @@ mod tests {
     #[test]
     fn every_row_does_something() {
         for s in SECTIONS {
-            assert!(!s.rows.is_empty(), "{}", s.title);
+            assert!(!s.rows.is_empty(), "{}", s.title.0);
             for r in s.rows {
                 assert!(
                     r.action.key_assignment().is_some() || r.action.event().is_some(),
                     "{}",
-                    r.label
+                    r.label.0
                 );
             }
         }
@@ -337,7 +349,7 @@ mod tests {
         for s in SECTIONS {
             for r in s.rows {
                 if r.action.toggle().is_some() {
-                    assert!(r.shortcut().is_empty(), "{}", r.label);
+                    assert!(r.shortcut().is_empty(), "{}", r.label.0);
                 }
             }
         }

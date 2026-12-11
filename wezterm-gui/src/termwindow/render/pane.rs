@@ -159,10 +159,13 @@ impl crate::TermWindow {
                     layers,
                     0,
                     background_rect,
-                    palette
-                        .background
-                        .to_linear()
-                        .mul_alpha(config.window_background_opacity),
+                    palette.background.to_linear().mul_alpha(
+                        config
+                            .side_tab_bar_content_opacity
+                            .filter(|_| self.side_tab_bar_enabled() || config.side_tab_bar_collapsed)
+                            .unwrap_or(config.window_background_opacity)
+                            .clamp(0., 1.),
+                    ),
                 )
                 .context("filled_rectangle")?;
             quad.set_hsv(if pos.is_active {

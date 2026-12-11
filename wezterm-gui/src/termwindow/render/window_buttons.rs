@@ -1,6 +1,5 @@
 use crate::customglyph::*;
 use crate::termwindow::box_model::*;
-use crate::termwindow::render::corners::*;
 use crate::termwindow::{TabBarItem, UIItemType};
 use crate::utilsprites::RenderMetrics;
 use config::{ConfigHandle, Dimension, IntegratedTitleButtonColor};
@@ -286,7 +285,6 @@ pub fn window_button_element(
         }
         Style::Gnome => {
             let dim = Dimension::Pixels(7.);
-            let border_corners_size = Dimension::Pixels(12.);
             element
                 .zindex(1)
                 .vertical_align(VerticalAlign::Middle)
@@ -297,28 +295,6 @@ pub fn window_button_element(
                     bottom: dim,
                 })
                 .border(BoxDimension::new(Dimension::Pixels(1.)))
-                .border_corners(Some(Corners {
-                    top_left: SizedPoly {
-                        width: border_corners_size,
-                        height: border_corners_size,
-                        poly: TOP_LEFT_ROUNDED_CORNER,
-                    },
-                    top_right: SizedPoly {
-                        width: border_corners_size,
-                        height: border_corners_size,
-                        poly: TOP_RIGHT_ROUNDED_CORNER,
-                    },
-                    bottom_left: SizedPoly {
-                        width: border_corners_size,
-                        height: border_corners_size,
-                        poly: BOTTOM_LEFT_ROUNDED_CORNER,
-                    },
-                    bottom_right: SizedPoly {
-                        width: border_corners_size,
-                        height: border_corners_size,
-                        poly: BOTTOM_RIGHT_ROUNDED_CORNER,
-                    },
-                }))
                 .margin(BoxDimension {
                     left: dim,
                     right: dim,
