@@ -193,8 +193,6 @@ pub enum UIItemType {
     SideTabIconChoice(usize),
     /// A choice in the color card (its index, see `sidecolor::choice`).
     SideTabColorChoice(usize),
-    /// The button at the top that hides or shows the side tab list.
-    SideTabToggle,
     /// The gear at the top right.
     SettingsButton,
     /// A topic on the left of the settings panel.

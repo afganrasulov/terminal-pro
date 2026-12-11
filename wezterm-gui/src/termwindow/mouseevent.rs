@@ -52,11 +52,6 @@ impl super::TermWindow {
             UIItemType::SideTabMenuItem(_)
             | UIItemType::SideTabIconChoice(_)
             | UIItemType::SideTabColorChoice(_) => {}
-            UIItemType::SideTabToggle => {
-                if let Some(window) = self.window.as_ref() {
-                    window.invalidate();
-                }
-            }
             UIItemType::SettingsButton
             | UIItemType::SettingsSection(_)
             | UIItemType::SettingsItem(_)
@@ -84,11 +79,6 @@ impl super::TermWindow {
             UIItemType::SideTabMenuItem(_)
             | UIItemType::SideTabIconChoice(_)
             | UIItemType::SideTabColorChoice(_) => {}
-            UIItemType::SideTabToggle => {
-                if let Some(window) = self.window.as_ref() {
-                    window.invalidate();
-                }
-            }
             UIItemType::SettingsButton
             | UIItemType::SettingsSection(_)
             | UIItemType::SettingsItem(_)
@@ -490,12 +480,6 @@ impl super::TermWindow {
                 self.mouse_event_close_tab(idx, event, context);
             }
             UIItemType::SideTab(idx) => self.mouse_event_side_tab(Some(idx), event, context),
-            UIItemType::SideTabToggle => {
-                if let WMEK::Press(MousePress::Left) = event.kind {
-                    self.emit_window_event("side-tab-toggle", None);
-                }
-                context.set_cursor(Some(CursorIcon::Pointer));
-            }
             UIItemType::SideTabSearch => {
                 if let WMEK::Press(MousePress::Left) = event.kind {
                     if self.side_tab_search().is_none() {

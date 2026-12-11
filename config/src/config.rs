@@ -525,11 +525,6 @@ pub struct Config {
     #[dynamic(default)]
     pub ui_language: Option<String>,
 
-    /// Hides the side tab list (the button at the top or `side-tab-toggle`
-    /// sets this for one window); the width setting is kept for showing it again.
-    #[dynamic(default)]
-    pub side_tab_bar_collapsed: bool,
-
     /// Color of tabs that were given none (new tabs); none when unset.
     #[dynamic(default)]
     pub side_tab_bar_default_color: Option<RgbaColor>,

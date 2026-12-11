@@ -154,7 +154,7 @@ impl crate::TermWindow {
     pub fn paint_settings(&mut self) -> anyhow::Result<()> {
         // The gear stays when the tab list is hidden, so settings are always at hand.
         if !self.side_panel_configured() {
-            self.top_button_items.retain(|i| i.item_type == UIItemType::SideTabToggle);
+            self.top_button_items.clear();
             return Ok(());
         }
         if self.show_tab_bar && !self.config.tab_bar_at_bottom {
@@ -187,7 +187,7 @@ impl crate::TermWindow {
         ];
         let cell_w = metrics.cell_size.width as f32;
         let mut right = win_w - border.right.get() as f32 - cell_w * 0.6;
-        self.top_button_items.retain(|i| i.item_type == UIItemType::SideTabToggle);
+        self.top_button_items.clear();
         for (glyph, item, on) in icons {
             let el = Element::new(&font, ElementContent::Text(glyph.to_string()))
                 .item_type(item)

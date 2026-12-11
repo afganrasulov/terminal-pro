@@ -246,12 +246,6 @@ function M.uygula(config)
     { key = 'e', mods = AS, action = wezterm.action_callback(aciklama_yaz) },
     { key = 'b', mods = AS, action = wezterm.action_callback(arkaplan_menusu) },
   } do table.insert(config.keys, k) end
-  -- Üst çubuktaki panel düğmesi: sekme panelini bu pencerede gizler ya da gösterir.
-  wezterm.on('side-tab-toggle', function(window)
-    local o = window:get_config_overrides() or {}
-    o.side_tab_bar_collapsed = not o.side_tab_bar_collapsed or nil
-    window:set_config_overrides(o)
-  end)
   -- Sol paneldeki sağ tık menüsünden gelenler.
   wezterm.on('side-tab-icon', function(window, pane) ikon_sec(window, pane) end)
   wezterm.on('side-tab-color', function(window, pane) renk_sec(window, pane) end)

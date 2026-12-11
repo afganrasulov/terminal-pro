@@ -162,7 +162,7 @@ impl crate::TermWindow {
                     palette.background.to_linear().mul_alpha(
                         config
                             .side_tab_bar_content_opacity
-                            .filter(|_| self.side_tab_bar_enabled() || config.side_tab_bar_collapsed)
+                            .filter(|_| self.side_tab_bar_enabled())
                             .unwrap_or(config.window_background_opacity)
                             .clamp(0., 1.),
                     ),

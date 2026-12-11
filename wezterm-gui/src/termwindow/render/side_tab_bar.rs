@@ -19,7 +19,7 @@ use window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, WindowO
 
 /// Width of the side tab list in pixels; zero when it is turned off.
 pub fn side_tab_bar_pixels(config: &config::Config, ctx: DimensionContext) -> f32 {
-    if !config.enable_tab_bar || config.side_tab_bar_collapsed {
+    if !config.enable_tab_bar {
         return 0.;
     }
     config
@@ -1350,79 +1350,6 @@ impl crate::TermWindow {
             }
         }
         Ok(motion)
-    }
-
-    /// The button in the top bar that hides or shows the tab list: a small
-    /// window outline with its left pane filled while the list is shown. It sits
-    /// at the right edge of the list, or after the window buttons when hidden.
-    pub fn paint_side_tab_toggle(&mut self) -> anyhow::Result<()> {
-        self.top_button_items.retain(|i| i.item_type != UIItemType::SideTabToggle);
-        if !self.side_panel_configured() || !self.show_tab_bar || self.config.tab_bar_at_bottom {
-            return Ok(());
-        }
-        let scale = self.dimensions.dpi as f32 / 72.;
-        let border = self.get_os_border();
-        let bar_h = self.tab_bar_pixel_height().unwrap_or(0.);
-        let (w, h) = ((17. * scale).round(), (13. * scale).round());
-        let shown = self.side_tab_bar_enabled();
-        let left = border.left.get() as f32;
-        let x = if shown {
-            left + self.side_tab_bar_width_px() - w - (14. * scale).round()
-        } else if cfg!(target_os = "macos") {
-            // Clear of the red, yellow and green buttons.
-            left + (80. * scale).round()
-        } else {
-            left + (14. * scale).round()
-        };
-        let y = border.top.get() as f32 + ((bar_h - h) / 2.).round();
-
-        // A larger, invisible hit area around the drawing.
-        let pad = (6. * scale).round();
-        let hit = euclid::rect(x - pad, y - pad, w + 2. * pad, h + 2. * pad);
-        let hovered = matches!(
-            self.last_ui_item.as_ref().map(|i| &i.item_type),
-            Some(UIItemType::SideTabToggle)
-        );
-        let fg: LinearRgba = self.config.window_frame.active_titlebar_fg.to_linear();
-        let ink = fg.mul_alpha(if hovered { 0.95 } else { 0.55 });
-
-        let gl_state = self.render_state.as_ref().unwrap();
-        let layer = gl_state.layer_for_zindex(10)?;
-        let mut layers = layer.quad_allocator();
-        if hovered {
-            self.filled_rectangle(&mut layers, 0, hit, fg.mul_alpha(0.1))?;
-        }
-        let line = (1.2 * scale).round().max(1.);
-        // Outline.
-        for rect in [
-            euclid::rect(x, y, w, line),
-            euclid::rect(x, y + h - line, w, line),
-            euclid::rect(x, y, line, h),
-            euclid::rect(x + w - line, y, line, h),
-        ] {
-            self.filled_rectangle(&mut layers, 0, rect, ink)?;
-        }
-        // The left pane: filled while the list is shown, a divider when hidden.
-        let pane_w = (5. * scale).round();
-        if shown {
-            self.filled_rectangle(
-                &mut layers,
-                0,
-                euclid::rect(x + line, y + line, pane_w, h - 2. * line),
-                ink,
-            )?;
-        } else {
-            self.filled_rectangle(&mut layers, 0, euclid::rect(x + pane_w, y, line, h), ink)?;
-        }
-        drop(layers);
-        self.top_button_items.push(UIItem {
-            x: hit.min_x().max(0.) as usize,
-            y: hit.min_y().max(0.) as usize,
-            width: hit.width() as usize,
-            height: hit.height() as usize,
-            item_type: UIItemType::SideTabToggle,
-        });
-        Ok(())
     }
 
     /// Draws the open menu; returns how far its entrance has come (1 = done).
