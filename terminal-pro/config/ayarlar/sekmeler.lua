@@ -4,7 +4,7 @@
 --   1. Sen ad verdiysen (⌘⇧R ya da kabukta `sekme <ad>`) o ad.
 --   2. İçinde çalışan program kendi başlığını koyduysa o başlık
 --      (Claude Code konuşmanın konusunu yazar).
---   3. Yalnız kabuk açıksa bulunduğun klasörün adı.
+--   3. Yalnız kabuk açıksa sekmenin açıldığı gün ve saat (örn. 12 Ara 14:32).
 
 local wezterm = require 'wezterm'
 local L = require('ayarlar.dil').t
@@ -58,17 +58,34 @@ local function dosya_adi(yol)
   return yol:match('([^/\\]+)$') or yol
 end
 
-local function klasor(pane)
-  local cwd = pane.current_working_dir
-  if not cwd then return nil end
-  local yol = type(cwd) == 'userdata' and cwd.file_path or tostring(cwd):gsub('^file://[^/]*', '')
-  if yol == wezterm.home_dir or yol == wezterm.home_dir .. '/' then return '~' end
-  return dosya_adi(yol)
-end
-
 local function program(pane)
   local ad = dosya_adi(pane.foreground_process_name or '')
   return ad and ad:gsub('%.exe$', ''):lower() or ''
+end
+
+local AYLAR_TR = { 'Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara' }
+local AYLAR_EN = { 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec' }
+
+-- Bölmenin açıldığı an (saniye). `sekme_acilis` değişkeninde saklanır; yeni bölmede
+-- değişken henüz yoksa ilk görüldüğü an kullanılır (oturum kaydı onu değişkene yazar).
+function M.acilis(pane_id, degiskenler)
+  local kayitli = tonumber((degiskenler or {}).sekme_acilis or '')
+  if kayitli then return kayitli end
+  local anlar = wezterm.GLOBAL.sekme_acilis or {}
+  local anahtar = tostring(pane_id)
+  if not anlar[anahtar] then
+    anlar[anahtar] = os.time()
+    wezterm.GLOBAL.sekme_acilis = anlar
+  end
+  return anlar[anahtar]
+end
+
+local function acilis_adi(pane)
+  local t = M.acilis(pane.pane_id, pane.user_vars)
+  local ay = tonumber(os.date('%m', t))
+  local gun = tonumber(os.date('%d', t))
+  local saat = os.date('%H:%M', t)
+  return L(gun .. ' ' .. AYLAR_TR[ay] .. ' ' .. saat, AYLAR_EN[ay] .. ' ' .. gun .. ', ' .. saat)
 end
 
 function M.sekme_adi(tab)
@@ -82,11 +99,11 @@ function M.sekme_adi(tab)
   end
   local prog = program(pane)
   local baslik = (pane.title or ''):gsub('^%s+', ''):gsub('%s+$', '')
-  -- Program kendi başlığını koymadıysa başlık program adı ya da yol olur: klasörü göster.
+  -- Program kendi başlığını koymadıysa başlık program adı ya da yol olur: açıldığı gün ve saati göster.
   local anlamsiz = baslik == '' or KABUKLAR[baslik:lower()] or baslik:lower() == prog
     or baslik:find('^[~/]') or baslik:find('^%a:\\')
   if KABUKLAR[prog] or anlamsiz then
-    return klasor(pane) or baslik
+    return acilis_adi(pane)
   end
   return baslik
 end

@@ -517,10 +517,6 @@ pub struct Config {
     #[dynamic(default)]
     pub side_tab_bar_shadow: f32,
 
-    /// Color of the terminal glyph before tab titles; the cursor color when unset.
-    #[dynamic(default)]
-    pub side_tab_bar_icon_color: Option<RgbaColor>,
-
     /// Interface language: "tr" (default) or "en".
     #[dynamic(default)]
     pub ui_language: Option<String>,

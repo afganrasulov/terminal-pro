@@ -76,7 +76,7 @@ local function cwd_yolu(pane)
 end
 
 -- Sekmenin adını, rengini (ve doluluğunu), ikonunu, açıklamasını ve son kullanımını geri koyar.
-local DEGISKENLER = { 'sekme', 'sekme_renk', 'sekme_renk_doluluk', 'sekme_ikon', 'sekme_aciklama', 'sekme_son' }
+local DEGISKENLER = { 'sekme', 'sekme_renk', 'sekme_renk_doluluk', 'sekme_ikon', 'sekme_aciklama', 'sekme_son', 'sekme_acilis' }
 local function degiskenleri_koy(pane, kayit)
   -- Eski kayıt biçimi (ad / renk).
   kayit.sekme = kayit.sekme or (kayit.ad ~= kayit.sekme_basligi and kayit.ad or nil)
@@ -138,6 +138,14 @@ local function durum_al(claude_tara)
       claude[anahtar] = oturum
       if oturum then son_konusma[anahtar] = oturum end
       local son = son_kullanim[tostring(sekme:tab_id())] or tonumber(degisken.sekme_son)
+      -- Açılış anı bölmeye yazılır: sekme adı (gün ve saat) yeniden açılışta da kalır.
+      for _, b in ipairs(sekme:panes()) do
+        local d = b:get_user_vars() or {}
+        if not d.sekme_acilis or d.sekme_acilis == '' then
+          sekmeler.degisken_koy(b, 'sekme_acilis', tostring(sekmeler.acilis(b:pane_id(), d)))
+        end
+      end
+      local acilis = tonumber(degisken.sekme_acilis) or sekmeler.acilis(pane:pane_id(), degisken)
       table.insert(liste, {
         sekme_id = sekme:tab_id(),
         pane_id = pane:pane_id(),
@@ -149,6 +157,7 @@ local function durum_al(claude_tara)
         sekme_ikon = degisken.sekme_ikon,
         sekme_aciklama = degisken.sekme_aciklama,
         sekme_son = son,
+        sekme_acilis = acilis,
         claude = oturum,
         son_claude = son_konusma[anahtar],
       })

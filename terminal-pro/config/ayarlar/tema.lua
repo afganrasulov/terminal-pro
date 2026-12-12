@@ -104,7 +104,6 @@ M.hazir = {
       ansi = { '#14191e', '#b43c2a', '#00c200', '#c7c400', '#2744c7', '#c040be', '#00c5c7', '#c7c7c7' },
       brights = { '#686868', '#dd7975', '#58e790', '#ece100', '#a7abf2', '#e17ee1', '#60fdff', '#ffffff' },
     },
-    pencere = { ikon = '#c8d94a' },
   },
   { ad = 'Catppuccin Mocha', sema = 'Catppuccin Mocha' },
   { ad = 'Catppuccin Latte', sema = 'Catppuccin Latte' },
@@ -212,7 +211,6 @@ function M.uygula(config, secim)
   pcall(function()
     if p.cizgi then config.side_tab_bar_divider_color = p.cizgi end
     if p.golge then config.side_tab_bar_shadow = p.golge end
-    if p.ikon then config.side_tab_bar_icon_color = p.ikon end
     if p.icerik_saydamlik then config.side_tab_bar_content_opacity = p.icerik_saydamlik end
   end)
   if p.saydamlik then config.window_background_opacity = p.saydamlik end
@@ -314,7 +312,6 @@ local function yeni_tema(window)
     { 'panel', 'sekme panelinin ve üst çubuğun rengi', '#28282a' },
     { 'cizgi', 'panel ile terminal arasındaki çizgi', 'rgba(0,0,0,0.65)' },
     { 'golge', 'çizginin soluna düşen gölge, 0 ile 1 arası', 1.0 },
-    { 'ikon', 'sekme adlarının önündeki terminal simgesinin rengi', '#c8d94a' },
     { 'saydamlik', 'pencere saydamlığı, 1 = düz', 0.7 },
     { 'panel_saydamlik', 'sekme paneli ne kadar dolu, 1 = düz', 0.5 },
     { 'icerik_saydamlik', 'terminal alanı ne kadar dolu, 1 = düz', 0.97 },

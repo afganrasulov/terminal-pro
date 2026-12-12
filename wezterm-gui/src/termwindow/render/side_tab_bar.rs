@@ -46,8 +46,9 @@ const WORK_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 const ROW_SIDE_PADDING: f32 = 1.1;
 /// The color strip at the left edge of a row, in points (scaled by DPI).
 const STRIP_POINTS: f32 = 6.;
-/// Terminal glyph shown before a tab title that has no icon of its own (Nerd Font).
-const TAB_GLYPH: &str = "\u{e795}";
+/// Terminal glyph shown before a tab title that has no icon of its own: the
+/// first single-color icon of the picker, drawn in the text color.
+const TAB_GLYPH: &str = "\u{f120}";
 /// How long the mouse rests on a row before its card appears.
 const HOVER_DELAY: std::time::Duration = std::time::Duration::from_millis(550);
 /// Folder glyph (Nerd Font, bundled with WezTerm).
@@ -858,18 +859,13 @@ impl crate::TermWindow {
             let strip_rest = strip.unwrap_or(LinearRgba::TRANSPARENT);
             // Without a color, the strip shows faintly under the mouse: it is clickable.
             let strip_hover = strip.unwrap_or_else(|| tint(0.3));
-            let icon_color = self
-                .config
-                .side_tab_bar_icon_color
-                .map(|c| c.to_linear())
-                .unwrap_or_else(|| palette.cursor_bg.to_linear());
             // The icon sits in its own column so a status line can line up under the name.
-            // The user's icon (emoji, or a single-color glyph drawn in the text color),
-            // otherwise the terminal glyph in the accent color.
-            let (icon_text, icon_fg) = if entry.icon.is_empty() {
-                (TAB_GLYPH.to_string(), icon_color)
+            // The user's icon (emoji, or a single-color glyph), otherwise the
+            // terminal glyph; single-color ones take the text color.
+            let icon_text = if entry.icon.is_empty() {
+                TAB_GLYPH.to_string()
             } else {
-                (entry.icon.clone(), fg)
+                entry.icon.clone()
             };
             let mut row_parts = vec![Element::new(&font, ElementContent::Text(icon_text))
                 .min_width(Some(Dimension::Cells(ICON_COLUMN)))
@@ -877,7 +873,7 @@ impl crate::TermWindow {
                 .colors(ElementColors {
                     border: BorderColor::default(),
                     bg: LinearRgba::TRANSPARENT.into(),
-                    text: icon_fg.into(),
+                    text: fg.into(),
                 })];
             row_parts.push(Element::with_line(&font, &entry.title, &palette).colors(
                 ElementColors {
